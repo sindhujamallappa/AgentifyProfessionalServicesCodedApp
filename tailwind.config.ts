@@ -77,6 +77,16 @@ const config: Config = {
           '0%, 100%': { transform: 'scale(1)' },
           '40%': { transform: 'scale(1.18)' },
         },
+        'review-breathe': {
+          '0%, 100%': {
+            'box-shadow':
+              '0 0 0 2px rgba(0, 121, 191, 0.20), 0 0 14px rgba(0, 121, 191, 0.30)',
+          },
+          '50%': {
+            'box-shadow':
+              '0 0 0 4px rgba(0, 121, 191, 0.35), 0 0 22px rgba(0, 121, 191, 0.55)',
+          },
+        },
       },
       animation: {
         'flow-right': 'flow-right 1.8s ease-in-out infinite',
@@ -86,6 +96,7 @@ const config: Config = {
         'shimmer-once': 'shimmer-once 1.8s ease-out 1',
         'kanban-card-in': 'kanban-card-in 0.28s ease-out both',
         'count-bump': 'count-bump 0.28s ease-out',
+        'review-breathe': 'review-breathe 2.5s ease-in-out infinite',
       },
     },
   },

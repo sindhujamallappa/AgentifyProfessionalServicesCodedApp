@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Link } from "react-router-dom";
 
@@ -542,7 +542,12 @@ export default function JobDetailPage() {
               <DocumentEditor stage={stage} readOnly={true} />
             </Suspense>
           ) : stage?.status === "running" ? (
-            <RunningStageCard stage={stage} job={job} health={health} />
+            <RunningStageCard
+              kind={stage.kind}
+              startedAt={
+                job.stages.find((s) => s.id === stage.id)?.started_at ?? null
+              }
+            />
           ) : (
             // Catch-all: stage is awaiting_review/approved but bucket
             // content is still loading (refresh on review page), or the
@@ -966,35 +971,99 @@ function Hero({
           </div>
         </div>
 
-        {/* Step chips */}
-        <div className="mt-5 flex items-center gap-2 overflow-x-auto pb-1">
+        {/* Step chips with status-tiered visuals:
+              running   → orange + pulsing dot + glow + LIVE pill (loud)
+              review    → blue + breathing glow + REVIEW pill (gentle invite)
+              approved  → green + ✓ + soft tint (settled)
+              failed    → red + ✕ + FAILED pill
+              pending   → visible but secondary (no animation)
+            Between chips: a flex-1 connector that fills empty space so
+            the row spreads evenly. When the previous stage is approved,
+            the connector lights up orange with a flowing dot animation
+            (mirrors the home page's CompactConnector pattern) to suggest
+            work flowing into the next stage. isCur (currently-viewed
+            stage) uses scale-105 so it never clashes with the chip's
+            status color. */}
+        <div className="mt-5 flex items-center overflow-x-auto pb-1">
           {LIFECYCLE_STAGES.map((ls, idx) => {
             const s = job.stages.find((js) => js.kind === ls.kind);
             const st = s?.status;
             const isCur = stage?.kind === ls.kind;
-            const cls =
-              st === "approved"
-                ? "bg-uipath-success text-white"
-                : st === "running" || st === "awaiting_review"
-                  ? "bg-uipath-orange text-white"
-                  : st === "failed"
-                    ? "bg-uipath-danger text-white"
+            const isRunningChip = st === "running";
+            const isReviewChip = st === "awaiting_review";
+            const isApprovedChip = st === "approved";
+            const isFailedChip = st === "failed";
+            const isStatusChip = isRunningChip || isReviewChip || isApprovedChip || isFailedChip;
+
+            const cls = isApprovedChip
+              ? "bg-uipath-success text-white shadow-[0_0_12px_rgba(49,210,99,0.30)]"
+              : isRunningChip
+                ? "bg-uipath-orange text-white shadow-[0_0_0_3px_rgba(250,70,22,0.30),0_0_22px_rgba(250,70,22,0.55)]"
+                : isReviewChip
+                  ? "bg-uipath-link text-white animate-review-breathe"
+                  : isFailedChip
+                    ? "bg-uipath-danger text-white shadow-[0_0_14px_rgba(245,34,45,0.40)]"
                     : ls.available
-                      ? "bg-white/10 text-white/70 ring-1 ring-white/20"
+                      ? "bg-white/15 text-white/85 ring-1 ring-white/25"
                       : "bg-white/5 text-white/40 ring-1 ring-white/10";
+
+            const pillLabel = isRunningChip
+              ? "LIVE"
+              : isReviewChip
+                ? "REVIEW"
+                : isFailedChip
+                  ? "FAILED"
+                  : null;
+
+            // Connector lights up when the previous stage finished — the
+            // pipeline has carried work into this chip.
+            const prevKind = idx > 0 ? LIFECYCLE_STAGES[idx - 1]!.kind : null;
+            const prevStatus = prevKind
+              ? job.stages.find((js) => js.kind === prevKind)?.status
+              : undefined;
+            const connectorActive = prevStatus === "approved";
+
             return (
-              <div
-                key={ls.kind}
-                className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap ${cls} ${
-                  isCur ? "ring-2 ring-uipath-orange/60" : ""
-                }`}
-                title={ls.label}
-              >
-                <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-white/20 text-[9px]">
-                  {st === "approved" ? "✓" : idx + 1}
-                </span>
-                <span className="uppercase tracking-wider">{ls.label}</span>
-              </div>
+              <Fragment key={ls.kind}>
+                {idx > 0 && (
+                  <ChipFlowConnector active={connectorActive} delay={idx * 0.4} />
+                )}
+                <div
+                  className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap transition-all duration-300 ${cls} ${
+                    isCur ? "scale-105" : ""
+                  }`}
+                  title={isRunningChip ? `${ls.label} — running, do not refresh` : ls.label}
+                >
+                  <span
+                    className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] ${
+                      isStatusChip ? "bg-white/25" : "bg-white/15"
+                    }`}
+                  >
+                    {isApprovedChip ? (
+                      "✓"
+                    ) : isRunningChip ? (
+                      <span className="relative flex h-2 w-2">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-90" />
+                        <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+                      </span>
+                    ) : isReviewChip ? (
+                      "!"
+                    ) : isFailedChip ? (
+                      "✕"
+                    ) : (
+                      idx + 1
+                    )}
+                  </span>
+                  <span className="uppercase tracking-wider">
+                    {ls.label}
+                    {pillLabel && (
+                      <span className="ml-1.5 inline-flex items-center rounded-sm bg-white/25 px-1 py-px text-[8px] font-bold tracking-widest">
+                        {pillLabel}
+                      </span>
+                    )}
+                  </span>
+                </div>
+              </Fragment>
             );
           })}
         </div>
@@ -1166,6 +1235,32 @@ function BottomDrawer({
 //  Helpers
 // =======================================================================
 
+// Animated flow connector between two pipeline chips. Mirrors the
+// CompactConnector pattern from HomePage.tsx — a base line with an
+// `animate-flow-right` highlight dot when the previous chip is done,
+// signalling work flowing into the next stage.
+function ChipFlowConnector({ active, delay = 0 }: { active: boolean; delay?: number }) {
+  return (
+    <div className="relative mx-1 flex h-5 w-10 shrink-0 items-center justify-center">
+      <div
+        className={`h-[2px] w-full rounded-full ${
+          active
+            ? "bg-gradient-to-r from-uipath-orange via-uipath-orange to-uipath-orange/30"
+            : "bg-white/10"
+        }`}
+      />
+      {active && (
+        <div className="pointer-events-none absolute inset-0 flex items-center overflow-hidden rounded-full">
+          <div
+            className="h-[2px] w-6 rounded-full bg-gradient-to-r from-transparent via-white to-transparent animate-flow-right"
+            style={{ animationDelay: `${delay}s` }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function runningSubtitle(kind: string | undefined): string {
   switch (kind) {
     case "pdd":
@@ -1183,26 +1278,20 @@ function runningSubtitle(kind: string | undefined): string {
 
 // =======================================================================
 //  RunningStageCard — main canvas content while a stage is in flight.
-//  Shows progress metadata + an inline "keep this tab open" warning so
-//  the user understands they shouldn't refresh (the LLM call dies with
-//  the tab; UiPath gateway has no resumable session).
+//  Deliberately minimal: Hero already shows stage name, status, model,
+//  source, elapsed, pipeline progress. The canvas only adds (1) a clearly
+//  visible "agent is working" indicator and (2) the load-bearing
+//  "keep this tab open" warning (browser kills the LLM fetch on refresh).
 // =======================================================================
 
 function RunningStageCard({
-  stage,
-  job,
-  health,
+  kind,
+  startedAt,
 }: {
-  stage: StageDetail | null;
-  job: Job;
-  health: HealthInfo | null;
+  kind: string | undefined;
+  startedAt: string | null;
 }) {
-  const stageIdx = LIFECYCLE_STAGES.findIndex((ls) => ls.kind === stage?.kind);
-  // started_at lives on StageSummary, not StageDetail — look it up.
-  const stageSummary = job.stages.find((s) => s.id === stage?.id);
-  const startedAtMs = stageSummary?.started_at
-    ? Date.parse(stageSummary.started_at)
-    : Date.now();
+  const startedAtMs = startedAt ? Date.parse(startedAt) : Date.now();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -1211,64 +1300,24 @@ function RunningStageCard({
   const elapsedMs = Math.max(0, now - startedAtMs);
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-uipath-line bg-white shadow-card">
-      {/* Header */}
-      <div className="flex items-center gap-4 border-b border-uipath-line bg-uipath-cloud/40 px-6 py-5">
-        <div className="h-12 w-12 shrink-0 animate-spin rounded-full border-2 border-uipath-line border-t-uipath-orange" />
-        <div className="min-w-0">
-          <h2 className="text-lg font-semibold text-uipath-ink">Agent is running…</h2>
-          <p className="mt-0.5 truncate text-sm text-uipath-muted">{runningSubtitle(stage?.kind)}</p>
+    <>
+      <section className="flex items-center gap-4 rounded-2xl border border-uipath-line bg-white px-6 py-5 shadow-card">
+        <div className="h-10 w-10 shrink-0 animate-spin rounded-full border-2 border-uipath-line border-t-uipath-orange" />
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base font-semibold text-uipath-ink">Agent is running…</h2>
+          <p className="mt-0.5 truncate text-sm text-uipath-muted">{runningSubtitle(kind)}</p>
         </div>
-      </div>
-
-      {/* Metadata grid */}
-      <dl className="grid grid-cols-2 gap-px bg-uipath-line sm:grid-cols-4">
-        <RunningStat
-          label="Stage"
-          value={stageIdx >= 0 ? `${stageIdx + 1} of ${LIFECYCLE_STAGES.length}` : "—"}
-        />
-        <RunningStat label="Elapsed" value={formatElapsed(elapsedMs)} />
-        <RunningStat label="Model" value={health?.model_display ?? "Loading…"} />
-        <RunningStat label="Source" value={labelForInput(job.input_type)} />
-      </dl>
-
-      {/* Pipeline dots */}
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-uipath-line px-6 py-4">
-        {LIFECYCLE_STAGES.map((ls, i) => (
-          <div key={ls.kind} className="flex items-center gap-2">
-            <span
-              className={
-                i < stageIdx
-                  ? "h-2 w-2 rounded-full bg-uipath-success"
-                  : i === stageIdx
-                  ? "relative flex h-2 w-2"
-                  : "h-2 w-2 rounded-full bg-uipath-line"
-              }
-            >
-              {i === stageIdx && (
-                <>
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-uipath-orange opacity-75" />
-                  <span className="relative inline-flex h-2 w-2 rounded-full bg-uipath-orange" />
-                </>
-              )}
-            </span>
-            <span
-              className={
-                i === stageIdx
-                  ? "text-xs font-semibold text-uipath-ink"
-                  : i < stageIdx
-                  ? "text-xs text-uipath-muted"
-                  : "text-xs text-uipath-muted/70"
-              }
-            >
-              {ls.label}
-            </span>
+        <div className="shrink-0 text-right">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
+            Elapsed
           </div>
-        ))}
-      </div>
+          <div className="mt-0.5 tabular-nums text-base font-semibold text-uipath-ink">
+            {formatElapsed(elapsedMs)}
+          </div>
+        </div>
+      </section>
 
-      {/* Inline warning — replaces the popup we used to show on start. */}
-      <div className="flex items-start gap-3 border-t border-uipath-warning/20 bg-uipath-warning/5 px-6 py-4">
+      <section className="flex items-start gap-3 rounded-2xl border border-uipath-danger/30 bg-uipath-danger/5 px-6 py-4">
         <svg
           width="18"
           height="18"
@@ -1278,7 +1327,7 @@ function RunningStageCard({
           strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="mt-0.5 shrink-0 text-uipath-warning"
+          className="mt-0.5 shrink-0 text-uipath-danger"
           aria-hidden
         >
           <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
@@ -1286,26 +1335,13 @@ function RunningStageCard({
           <path d="M12 17h.01" />
         </svg>
         <div className="min-w-0">
-          <div className="text-sm font-semibold text-uipath-warning">Keep this tab open</div>
+          <div className="text-sm font-semibold text-uipath-danger">Keep this tab open</div>
           <p className="mt-0.5 text-xs text-uipath-muted">
             The agent runs in your browser. Refreshing or closing this tab will cancel the run and the LLM response cannot be recovered — you'll have to restart the stage from scratch.
           </p>
         </div>
-      </div>
-    </section>
-  );
-}
-
-function RunningStat({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="bg-white px-4 py-3">
-      <div className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
-        {label}
-      </div>
-      <div className="mt-0.5 truncate text-sm font-medium text-uipath-ink" title={value}>
-        {value}
-      </div>
-    </div>
+      </section>
+    </>
   );
 }
 
