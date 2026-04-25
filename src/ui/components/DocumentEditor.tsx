@@ -623,12 +623,55 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
         ? "Editing section"
         : "View mode";
 
+  // Aggregate gaps + placeholders across every section for the header
+  // health summary. Re-runs only when the saved stage output changes;
+  // edits in flight don't update it (intentional — the badge reflects
+  // what's persisted, not the dirty in-memory state).
+  const docHealth = useMemo(() => {
+    const json = stage.output?.content_json ?? {};
+    let gaps = 0;
+    let placeholders = 0;
+    for (const val of Object.values(json)) {
+      if (typeof val !== "string") continue;
+      const c = countSectionIssues(val);
+      gaps += c.gaps;
+      placeholders += c.placeholders;
+    }
+    return { gaps, placeholders };
+  }, [stage.output?.id, stage.output?.version]);
+  const allClear = docHealth.gaps === 0 && docHealth.placeholders === 0;
+
   return (
     <div className="card p-6">
       <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
-        <h3 className="text-sm font-semibold uppercase tracking-wider text-uipath-muted">
-          {schema.documentTitle}
-        </h3>
+        <div className="flex items-center gap-3 flex-wrap">
+          <h3 className="text-sm font-semibold uppercase tracking-wider text-uipath-muted">
+            {schema.documentTitle}
+          </h3>
+          {/* Document-health summary — at-a-glance count of unresolved
+              gaps + TBD placeholders before the user dives into editing. */}
+          {allClear ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-uipath-success/10 px-2 py-0.5 text-[10px] font-semibold text-uipath-success">
+              <span className="h-1.5 w-1.5 rounded-full bg-uipath-success" />
+              All clear
+            </span>
+          ) : (
+            <>
+              {docHealth.gaps > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-uipath-danger/10 px-2 py-0.5 text-[10px] font-semibold text-uipath-danger">
+                  <span className="h-1.5 w-1.5 rounded-full bg-uipath-danger" />
+                  {docHealth.gaps} gap{docHealth.gaps !== 1 ? "s" : ""}
+                </span>
+              )}
+              {docHealth.placeholders > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-uipath-warning/10 px-2 py-0.5 text-[10px] font-semibold text-uipath-warning">
+                  <span className="h-1.5 w-1.5 rounded-full bg-uipath-warning" />
+                  {docHealth.placeholders} TBD
+                </span>
+              )}
+            </>
+          )}
+        </div>
         <div className="flex items-center gap-3">
           {!readOnly && (
             <button

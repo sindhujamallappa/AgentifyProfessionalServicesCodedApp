@@ -32,11 +32,6 @@ import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 const ImageGallery = lazy(() =>
   import("@/components/ImageGallery").then((m) => ({ default: m.ImageGallery })),
 );
-const CompletedDraftView = lazy(() =>
-  import("@/components/CompletedDraftView").then((m) => ({
-    default: m.CompletedDraftView,
-  })),
-);
 const DocumentEditor = lazy(() =>
   import("@/components/DocumentEditor").then((m) => ({
     default: m.DocumentEditor,
@@ -201,7 +196,17 @@ export default function JobDetailPage() {
     setApproving(true);
     try {
       await approveStage(stage.id);
-      await handleRefresh();
+      // Pull the fresh job (ADD is now approved, ASDD has been kicked
+      // off and is `running`) and advance the active stage so the user
+      // sees the next stage's canvas — not the read-only view of the
+      // stage they just approved.
+      const fresh = await getJob(jobId, { force: true });
+      setJob(fresh);
+      setError(null);
+      const nextStage =
+        fresh.stages.find((s) => s.status !== "approved") ??
+        fresh.stages[fresh.stages.length - 1];
+      if (nextStage) setActiveStageId(nextStage.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -526,22 +531,19 @@ export default function JobDetailPage() {
               every status. */}
           {stage?.kind === "code_gen" ? (
             <StudioHandoffView stage={stage} readOnly={isApproved} />
-          ) : stage?.status === "approved" && stage.output ? (
-            <Suspense fallback={<PanelFallback />}>
-              <CompletedDraftView stage={stage} />
-            </Suspense>
-          ) : stage?.status === "awaiting_review" && stage.output ? (
-            // Generation done — inline editable editor. test_cases has a
-            // different schema (cases array + UAT plan), so it gets the
-            // dedicated TestCaseEditor; everything else uses
-            // DocumentEditor's section-based layout.
+          ) : (stage?.status === "approved" || stage?.status === "awaiting_review") && stage.output ? (
+            // Both approved (View) and awaiting_review (Edit) modes use
+            // the same editor layout — only the readOnly flag differs.
+            // This keeps the section TOC / left rail consistent across
+            // View and Edit. test_cases has a different schema, so it
+            // routes to its dedicated editor.
             stage.kind === "test_cases" ? (
               <Suspense fallback={<PanelFallback />}>
-                <TestCaseEditor stage={stage} readOnly={false} />
+                <TestCaseEditor stage={stage} readOnly={stage.status === "approved"} />
               </Suspense>
             ) : (
               <Suspense fallback={<PanelFallback />}>
-                <DocumentEditor stage={stage} readOnly={false} />
+                <DocumentEditor stage={stage} readOnly={stage.status === "approved"} />
               </Suspense>
             )
           ) : stage?.status === "running" ? (
@@ -573,6 +575,7 @@ export default function JobDetailPage() {
         </div>
       </div>
 
+      <ScrollToTopButton />
     </div>
   );
 }
@@ -688,8 +691,9 @@ function Hero({
           <div className="flex items-center gap-2 flex-wrap justify-end">
             {/* Per-stage "View" buttons — only for APPROVED stages.
                 Clicking switches the active stage to that phase, which
-                triggers the inline CompletedDraftView in the body. The
-                currently-viewed stage is shown as visually pressed. */}
+                triggers the inline read-only DocumentEditor (or
+                TestCaseEditor) in the body. The currently-viewed stage
+                is shown as visually pressed. */}
             {(["pdd", "sdd", "test_cases", "code_gen"] as const).map((kind) => {
               const s = job.stages.find((js) => js.kind === kind);
               if (!s) return null;
@@ -721,7 +725,25 @@ function Hero({
                       : "border-white/20 bg-white/10 text-white hover:border-uipath-orange hover:text-uipath-orange"
                   }`}
                 >
-                  👁 {label}
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="shrink-0"
+                    aria-hidden
+                  >
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="16" y1="13" x2="8" y2="13" />
+                    <line x1="16" y1="17" x2="8" y2="17" />
+                    <line x1="10" y1="9" x2="8" y2="9" />
+                  </svg>
+                  {label}
                   {badge && (
                     <span className="ml-0.5 text-[10px] opacity-75">{badge}</span>
                   )}
@@ -1090,6 +1112,47 @@ function ChipFlowConnector({ active, delay = 0 }: { active: boolean; delay?: num
         </div>
       )}
     </div>
+  );
+}
+
+// Floating "back to top" button — appears once the user scrolls past
+// SHOW_AT_PX, fades out near the top. Click does a smooth scroll back
+// to 0. Lives in JobDetailPage because that's the long-scrolling page;
+// other routes don't need it yet.
+function ScrollToTopButton() {
+  const SHOW_AT_PX = 320;
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const onScroll = () => setVisible(window.scrollY > SHOW_AT_PX);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+  return (
+    <button
+      type="button"
+      onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+      aria-label="Scroll to top"
+      title="Back to top"
+      className={`fixed bottom-6 right-6 z-40 inline-flex h-12 w-12 items-center justify-center rounded-full bg-uipath-orange text-white shadow-lg transition-all duration-200 ease-out hover:bg-uipath-orangeDark hover:scale-105 active:scale-95 ${
+        visible ? "opacity-100 translate-y-0 pointer-events-auto" : "opacity-0 translate-y-2 pointer-events-none"
+      }`}
+    >
+      <svg
+        width="20"
+        height="20"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <path d="M12 19V5" />
+        <path d="m5 12 7-7 7 7" />
+      </svg>
+    </button>
   );
 }
 
