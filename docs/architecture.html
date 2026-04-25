@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agentify Professional Services — Architecture</title>
+  <style>
+    :root {
+      --orange: #FA4616;
+      --orange-dark: #C2320C;
+      --orange-soft: #FFE7DE;
+      --ink: #172125;
+      --slate: #293940;
+      --muted: #5C6C73;
+      --line: #D5E3E8;
+      --cloud: #F0F9FC;
+      --link: #0079BF;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+      color: var(--ink);
+      background: #FAFCFD;
+    }
+    .page {
+      max-width: 1640px;
+      margin: 0 auto;
+      padding: 32px 24px 48px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      padding: 8px 24px 24px;
+      border-bottom: 2px solid var(--line);
+    }
+    .header .logo { width: 132px; height: auto; flex-shrink: 0; }
+    .header h1 {
+      margin: 0;
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .header p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .header .pill {
+      margin-left: auto;
+      padding: 6px 14px;
+      background: var(--orange);
+      color: white;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .diagram-wrap {
+      margin-top: 16px;
+      overflow-x: auto;
+    }
+    .diagram {
+      display: block;
+      min-width: 1280px;
+      width: 100%;
+      height: auto;
+    }
+
+    /* Flowing-arrow animation (marching ants) */
+    @keyframes flow {
+      to { stroke-dashoffset: -28; }
+    }
+    .flow {
+      stroke-dasharray: 9 5;
+      animation: flow 1.4s linear infinite;
+    }
+    .flow-slow {
+      stroke-dasharray: 8 5;
+      animation: flow 2s linear infinite;
+    }
+    .flow-muted {
+      stroke-dasharray: 6 5;
+      animation: flow 2.4s linear infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .flow, .flow-slow, .flow-muted { animation: none; stroke-dasharray: 0; }
+    }
+    .legend {
+      display: flex;
+      gap: 28px;
+      flex-wrap: wrap;
+      align-items: center;
+      padding: 16px 24px;
+      margin-top: 8px;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .legend .swatch {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .legend .swatch::before {
+      content: "";
+      width: 14px;
+      height: 14px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+    .legend .browser::before { background: #E6F2F8; border: 1px solid #99C8DA; }
+    .legend .uipath::before { background: var(--orange-soft); border: 1px solid var(--orange); }
+    .legend .user::before { background: #EEF2F4; border: 1px solid #B6C2C8; }
+    .legend .arrow-solid::before {
+      background: var(--orange);
+      border: none;
+      width: 22px;
+      height: 3px;
+      border-radius: 0;
+    }
+    .legend .arrow-dashed::before {
+      background: repeating-linear-gradient(90deg, var(--muted) 0 5px, transparent 5px 10px);
+      border: none;
+      width: 22px;
+      height: 2px;
+      border-radius: 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="header">
+      <svg class="logo" viewBox="0 0 148 69" xmlns="http://www.w3.org/2000/svg" aria-label="UiPath">
+        <g fill="#172125">
+          <path d="M23.9341 15.8369H23.262C21.5072 15.8369 20.4171 16.9194 20.4171 18.6615V32.676C20.4171 39.3205 18.3811 42.0307 13.3895 42.0307C8.39798 42.0307 6.36193 39.3081 6.36193 32.6341V18.6615C6.36193 16.9194 5.2718 15.8369 3.5172 15.8369H2.84482C1.09013 15.8369 0 16.9194 0 18.6615V32.676C0 42.7978 4.505 47.9299 13.3895 47.9299C22.2741 47.9299 26.7788 42.7978 26.7788 32.676V18.6615C26.7788 16.9194 25.6887 15.8369 23.9341 15.8369Z"/>
+          <path d="M34.8187 24.3418H34.2618C32.4636 24.3418 31.3467 25.4663 31.3467 27.276V44.9964C31.3467 46.8061 32.4636 47.9306 34.2618 47.9306H34.8187C36.6167 47.9306 37.7336 46.8061 37.7336 44.9964V27.276C37.7336 25.4663 36.6167 24.3418 34.8187 24.3418Z"/>
+          <path d="M42.5323 13.3715C38.4682 12.7204 35.2611 9.52142 34.6084 5.46755C34.5961 5.39103 34.4967 5.39103 34.4844 5.46755C33.8317 9.52142 30.6246 12.7204 26.5605 13.3715C26.4837 13.3838 26.4837 13.483 26.5605 13.4953C30.6246 14.1463 33.8317 17.3454 34.4844 21.3993C34.4967 21.4758 34.5961 21.4758 34.6084 21.3993C35.2611 17.3454 38.4682 14.1463 42.5323 13.4953C42.6091 13.483 42.6091 13.3838 42.5323 13.3715ZM38.5394 13.4644C36.5073 13.7899 34.9038 15.3894 34.5774 17.4164C34.5713 17.4546 34.5216 17.4546 34.5154 17.4164C34.189 15.3894 32.5855 13.7899 30.5534 13.4644C30.5151 13.4582 30.5151 13.4086 30.5534 13.4025C32.5855 13.0769 34.189 11.4774 34.5154 9.45048C34.5216 9.41222 34.5713 9.41222 34.5774 9.45048C34.9038 11.4774 36.5073 13.0769 38.5394 13.4025C38.5777 13.4086 38.5777 13.4582 38.5394 13.4644Z" fill="#FA4616"/>
+          <path d="M44.9669 7.04257C42.9348 7.36807 41.3313 8.96762 41.0049 10.9946C40.9987 11.0328 40.949 11.0328 40.9429 10.9946C40.6165 8.96762 39.013 7.36807 36.9809 7.04257C36.9426 7.03644 36.9426 6.98683 36.9809 6.98069C39.013 6.65512 40.6165 5.05563 40.9429 3.02869C40.949 2.99044 40.9987 2.99044 41.0049 3.02869C41.3313 5.05563 42.9348 6.65512 44.9669 6.98069C45.0052 6.98683 45.0052 7.03644 44.9669 7.04257Z" fill="#FA4616"/>
+          <path d="M51.6984 15.8369H45.4992C43.7258 15.8369 42.624 16.931 42.624 18.6917V45.0751C42.624 46.8359 43.7258 47.9299 45.4992 47.9299H46.1788C47.9522 47.9299 49.0539 46.8359 49.0539 45.0751V38.8299H51.7408C62.4987 38.8299 66.8868 35.4992 66.8868 27.3334C66.8868 19.1676 62.4864 15.8369 51.6984 15.8369ZM60.3721 27.2492C60.3721 31.45 58.3654 32.8676 52.42 32.8676H49.0539V21.6727H52.42C58.3654 21.6727 60.3721 23.0797 60.3721 27.2492Z"/>
+          <path d="M90.7649 21.775H90.2553C88.4819 21.775 87.3803 22.8691 87.3803 24.6298V24.6335C85.5588 22.5394 82.7378 21.3115 79.5132 21.3115C76.2279 21.3115 73.2573 22.5099 71.1481 24.6864C68.8509 27.0565 67.6367 30.4773 67.6367 34.5786C67.6367 38.6978 68.8581 42.1383 71.1687 44.5281C73.2898 46.7217 76.2684 47.9299 79.5556 47.9299C82.719 47.9299 85.5611 46.6867 87.3825 44.6229C87.3826 44.6251 87.3827 45.2178 87.3827 45.22C87.4418 46.8958 88.531 47.9299 90.2553 47.9299H90.7649C92.5384 47.9299 93.6402 46.8362 93.6402 45.0755V24.6298C93.6402 22.8691 92.5384 21.775 90.7649 21.775ZM87.5076 34.5786C87.5076 39.3962 84.9161 42.3892 80.7445 42.3892C76.5206 42.3892 73.8966 39.3962 73.8966 34.5786C73.8966 29.7866 76.488 26.81 80.6596 26.81C84.8195 26.81 87.5076 29.8595 87.5076 34.5786Z"/>
+          <path d="M127.781 21.3369C124.452 21.3369 122.076 22.6535 120.589 24.3128V18.6935C120.589 16.9317 119.487 15.8369 117.712 15.8369H117.202C115.428 15.8369 114.325 16.9317 114.325 18.6935V45.0734C114.325 46.8352 115.428 47.9299 117.202 47.9299H117.712C119.487 47.9299 120.589 46.8352 120.589 45.0734V34.4856C120.589 27.7073 123.845 26.9234 126.294 26.9234C130.407 26.9234 132.084 28.9557 132.084 33.9375V45.0734C132.084 46.8352 133.187 47.9299 134.961 47.9299H135.471C137.246 47.9299 138.348 46.8352 138.348 45.0734V33.5576C138.348 25.3342 134.892 21.3369 127.781 21.3369Z"/>
+          <path d="M112.524 44.7012C112.436 43.8521 111.924 42.639 109.486 42.639C106.604 42.639 105.232 41.7471 105.232 36.6791V26.9234H109.528C111.3 26.9234 112.401 25.9258 112.401 24.3201C112.401 22.7404 111.3 21.7588 109.528 21.7588H105.237V18.6935C105.237 16.9317 104.128 15.8369 102.343 15.8369H101.83C100.045 15.8369 98.9357 16.9317 98.9357 18.6935V21.7588H97.948C96.3857 21.7588 95.415 22.7404 95.415 24.3201C95.415 25.9258 96.5158 26.9234 98.2875 26.9234H98.9357V37.2276C98.9357 44.7293 101.875 47.9299 108.765 47.9299C108.776 47.9299 108.787 47.9296 108.798 47.9293C109.199 47.9289 109.628 47.9227 110.065 47.884C110.934 47.8023 111.591 47.4983 112.018 46.9793C112.443 46.463 112.613 45.5558 112.524 44.7012Z"/>
+        </g>
+      </svg>
+      <div>
+        <h1>Agentify Professional Services &#8212; Solution Architecture</h1>
+        <p>Vite + React SPA &#183; 4-stage agentic AI pipeline &#183; direct-to-UiPath, zero backend infrastructure</p>
+      </div>
+      <div class="pill">UiPath Coded App</div>
+    </div>
+
+    <div class="diagram-wrap">
+    <svg class="diagram" viewBox="0 0 1600 1190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Architecture diagram">
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#172125"/>
+        </marker>
+        <marker id="arrow-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#FA4616"/>
+        </marker>
+        <marker id="arrow-muted" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#5C6C73"/>
+        </marker>
+
+        <symbol id="uipath-badge" viewBox="0 0 28 28">
+          <circle cx="14" cy="14" r="13" fill="#FA4616"/>
+          <path d="M9 9 v8 a5 5 0 0 0 10 0 V9" stroke="#fff" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <circle cx="22" cy="9" r="2" fill="#fff"/>
+        </symbol>
+
+        <filter id="cardShadow" x="-5%" y="-5%" width="110%" height="115%">
+          <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#172125" flood-opacity="0.08"/>
+        </filter>
+      </defs>
+
+      <!-- ============== LANE BACKGROUNDS ============== -->
+      <rect x="20" y="20" width="180" height="1000" rx="14" fill="#EEF2F4" stroke="#B6C2C8" stroke-width="1.5"/>
+      <text x="110" y="52" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#5C6C73" text-anchor="middle">USER</text>
+
+      <rect x="220" y="20" width="500" height="1000" rx="14" fill="#E6F2F8" stroke="#99C8DA" stroke-width="1.5"/>
+      <text x="470" y="52" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#0E40A8" text-anchor="middle">BROWSER &#183; VITE + REACT SPA</text>
+
+      <rect x="900" y="20" width="680" height="1000" rx="14" fill="#FFE7DE" stroke="#FA4616" stroke-width="1.5"/>
+      <text x="1240" y="52" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#C2320C" text-anchor="middle">UiPath CLOUD &#183; MANAGED TENANT</text>
+
+      <!-- ============== USER LANE ============== -->
+      <g transform="translate(60, 130)">
+        <rect width="100" height="120" rx="60" fill="white" stroke="#B6C2C8" stroke-width="2" filter="url(#cardShadow)"/>
+        <g fill="#5C6C73">
+          <circle cx="50" cy="42" r="14"/>
+          <path d="M22 102 L22 84 Q22 64 50 64 Q78 64 78 84 L78 102 Z"/>
+        </g>
+        <text x="50" y="146" font-size="14" font-weight="600" fill="#172125" text-anchor="middle">End User</text>
+        <text x="50" y="164" font-size="11" fill="#5C6C73" text-anchor="middle">Solution Architect</text>
+      </g>
+
+      <!-- ============== BROWSER LANE ============== -->
+
+      <!-- Routes / UI -->
+      <g transform="translate(260, 100)" filter="url(#cardShadow)">
+        <rect width="420" height="100" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="100" rx="3" fill="#0079BF"/>
+        <text x="24" y="34" font-size="16" font-weight="700" fill="#172125">Routes / UI</text>
+        <text x="24" y="58" font-size="13" fill="#293940">HomePage &#183; JobsPage &#183; JobDetailPage</text>
+        <text x="24" y="78" font-size="11" fill="#5C6C73">React Router &#183; lazy-loaded &#183; Tailwind</text>
+      </g>
+
+      <!-- Stage Pipeline -->
+      <g transform="translate(260, 240)" filter="url(#cardShadow)">
+        <rect width="420" height="160" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="160" rx="3" fill="#0079BF"/>
+        <text x="24" y="34" font-size="16" font-weight="700" fill="#172125">Stage Pipeline</text>
+        <text x="24" y="56" font-size="12" fill="#5C6C73">4-stage agentic AI workflow &#183; state tracked in Data Fabric</text>
+
+        <g transform="translate(24, 76)">
+          <g>
+            <rect width="84" height="32" rx="16" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="42" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">ADD</text>
+          </g>
+          <path d="M86 16 L96 16" stroke="#172125" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <g transform="translate(98, 0)">
+            <rect width="84" height="32" rx="16" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="42" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">ASDD</text>
+          </g>
+          <path d="M184 16 L194 16" stroke="#172125" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <g transform="translate(196, 0)">
+            <rect width="84" height="32" rx="16" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="42" y="21" font-size="11" font-weight="600" fill="#C2320C" text-anchor="middle">Test Cases</text>
+          </g>
+          <path d="M282 16 L292 16" stroke="#172125" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <g transform="translate(294, 0)">
+            <rect width="84" height="32" rx="16" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="42" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">Code Gen</text>
+          </g>
+        </g>
+        <text x="24" y="138" font-size="11" fill="#5C6C73">Each stage emits versioned content &#8594; bucket + entity row</text>
+      </g>
+
+      <!-- Data Adapter -->
+      <g transform="translate(260, 440)" filter="url(#cardShadow)">
+        <rect width="420" height="110" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="110" rx="3" fill="#0079BF"/>
+        <text x="24" y="34" font-size="16" font-weight="700" fill="#172125">Data Adapter</text>
+        <text x="24" y="58" font-size="13" fill="#293940">Cache &#183; invalidation &#183; visibility-aware polling</text>
+        <text x="24" y="78" font-size="11" fill="#5C6C73">TTL + in-flight dedupe &#183; derived job status</text>
+        <text x="24" y="94" font-size="11" fill="#5C6C73">Single live-feed (no SSE / WebSocket)</text>
+      </g>
+
+      <!-- UiPath SDK -->
+      <g transform="translate(260, 590)" filter="url(#cardShadow)">
+        <rect width="420" height="100" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
+        <rect x="0" y="0" width="6" height="100" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="20" y="20" width="36" height="36"/>
+        <text x="68" y="36" font-size="16" font-weight="700" fill="#172125">UiPath SDK</text>
+        <text x="68" y="58" font-size="13" fill="#293940">@uipath/uipath-typescript</text>
+        <text x="68" y="78" font-size="11" fill="#5C6C73">Auth &#183; Entities &#183; Buckets &#183; Coded Agent client</text>
+      </g>
+
+      <!-- Browser column flow arrows (animated chain) -->
+      <path class="flow-slow" d="M470 200 L470 235" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <path class="flow-slow" d="M470 400 L470 435" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <path class="flow-slow" d="M470 550 L470 585" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+
+      <!-- User &#8594; Routes (animated) -->
+      <path class="flow-slow" d="M165 195 L255 150" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <text x="180" y="178" font-size="11" fill="#5C6C73" font-style="italic">opens app</text>
+
+      <!-- ============== UiPath CLOUD LANE (Coded Agent orchestrates AI; SDK no longer calls LLM directly) ============== -->
+
+      <!-- 1. UiPath Apps -->
+      <g transform="translate(940, 100)" filter="url(#cardShadow)">
+        <rect width="600" height="70" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="70" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="22" y="18" width="34" height="34"/>
+        <text x="68" y="32" font-size="16" font-weight="700" fill="#172125">UiPath Apps</text>
+        <text x="68" y="52" font-size="12" fill="#293940">Hosts the bundle &#183; OAuth context &#183; single-tenant URL</text>
+      </g>
+
+      <!-- 2. UiPath Coded Agent — orchestration layer (Python + LangGraph) -->
+      <g transform="translate(940, 190)" filter="url(#cardShadow)">
+        <rect width="600" height="120" rx="10" fill="white" stroke="#FA4616" stroke-width="2.5"/>
+        <rect x="0" y="0" width="6" height="120" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="22" y="22" width="44" height="44"/>
+        <text x="80" y="42" font-size="18" font-weight="700" fill="#172125">UiPath Coded Agent</text>
+        <text x="80" y="62" font-size="12" fill="#5C6C73">Python &#183; LangGraph &#183; hosted on UiPath Serverless</text>
+        <text x="80" y="80" font-size="11" fill="#5C6C73">Stateful AI orchestrator &#8212; owns LLM calls, tool use, multi-step reasoning</text>
+        <g transform="translate(80, 90)">
+          <rect width="240" height="22" rx="4" fill="#172125"/>
+          <text x="120" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">replaces direct LLM calls</text>
+        </g>
+      </g>
+
+      <!-- 3a. LLM Gateway (left half &#8212; called BY the agent, not the SDK) -->
+      <g transform="translate(940, 330)" filter="url(#cardShadow)">
+        <rect width="295" height="110" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="110" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="20" y="18" width="32" height="32"/>
+        <text x="60" y="32" font-size="15" font-weight="700" fill="#172125">LLM Gateway</text>
+        <text x="60" y="50" font-size="10" fill="#5C6C73">Tenant-scoped foundation models</text>
+        <g transform="translate(20, 64)">
+          <rect width="255" height="32" rx="8" fill="#172125"/>
+          <text x="127" y="21" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">claude-opus-4-7</text>
+        </g>
+      </g>
+
+      <!-- 3b. UiPath Skills (right half &#8212; headline skill: Word .docx generator) -->
+      <g transform="translate(1245, 330)" filter="url(#cardShadow)">
+        <rect width="295" height="110" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="110" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="20" y="18" width="32" height="32"/>
+        <text x="60" y="32" font-size="15" font-weight="700" fill="#172125">UiPath Skills</text>
+        <text x="60" y="50" font-size="10" fill="#5C6C73">github.com/uipath/skills</text>
+        <g transform="translate(20, 64)">
+          <rect width="255" height="32" rx="8" fill="#172125"/>
+          <text x="127" y="21" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle">Word .docx generator</text>
+        </g>
+      </g>
+
+      <!-- 4. Data Fabric -->
+      <g transform="translate(940, 460)" filter="url(#cardShadow)">
+        <rect width="600" height="180" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="180" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="22" y="20" width="36" height="36"/>
+        <text x="68" y="34" font-size="16" font-weight="700" fill="#172125">Data Fabric &#8212; Entities</text>
+        <text x="68" y="54" font-size="11" fill="#5C6C73">5 entities &#183; stage lifecycle state machine &#183; GUID PKs &#183; CRUD via SDK</text>
+
+        <g transform="translate(24, 76)">
+          <g>
+            <rect width="104" height="32" rx="6" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="52" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">Project</text>
+          </g>
+          <g transform="translate(116, 0)">
+            <rect width="104" height="32" rx="6" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="52" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">Stage</text>
+          </g>
+          <g transform="translate(232, 0)">
+            <rect width="104" height="32" rx="6" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="52" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">Artifact</text>
+          </g>
+          <g transform="translate(348, 0)">
+            <rect width="104" height="32" rx="6" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="52" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">Approval</text>
+          </g>
+          <g transform="translate(464, 0)">
+            <rect width="104" height="32" rx="6" fill="#FFE7DE" stroke="#FA4616"/>
+            <text x="52" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">LLMRun</text>
+          </g>
+        </g>
+        <text x="24" y="148" font-size="11" fill="#5C6C73">Stage entity drives ADD &#8594; ASDD &#8594; Test Cases &#8594; Code Gen lifecycle &#183; derived job status</text>
+        <text x="24" y="164" font-size="11" fill="#5C6C73">Output &gt; 10 KB &#8594; Storage Buckets (preview kept on row)</text>
+      </g>
+
+      <!-- 5. Storage Buckets -->
+      <g transform="translate(940, 660)" filter="url(#cardShadow)">
+        <rect width="600" height="170" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="170" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="22" y="20" width="36" height="36"/>
+        <text x="68" y="34" font-size="16" font-weight="700" fill="#172125">Storage Buckets</text>
+        <text x="68" y="54" font-size="11" fill="#5C6C73">Large content &#183; documents &#183; screenshots &#183; zips</text>
+
+        <g transform="translate(24, 76)" font-family="monospace">
+          <g>
+            <rect width="552" height="26" rx="6" fill="#FFF3EE" stroke="#FA4616" stroke-width="1"/>
+            <text x="14" y="18" font-size="12" font-weight="600" fill="#172125">/projects/JOB/raw/</text>
+            <text x="220" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">uploads + extracted images</text>
+          </g>
+          <g transform="translate(0, 32)">
+            <rect width="552" height="26" rx="6" fill="#FFF3EE" stroke="#FA4616" stroke-width="1"/>
+            <text x="14" y="18" font-size="12" font-weight="600" fill="#172125">/projects/JOB/stages/KIND/output/</text>
+            <text x="320" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">content.json + .md + .docx</text>
+          </g>
+          <g transform="translate(0, 64)">
+            <rect width="552" height="26" rx="6" fill="#FFF3EE" stroke="#FA4616" stroke-width="1"/>
+            <text x="14" y="18" font-size="12" font-weight="600" fill="#172125">/projects/JOB/stages/code_gen/bundle/</text>
+            <text x="356" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">Studio handoff zip</text>
+          </g>
+        </g>
+      </g>
+
+      <!-- 6. UiPath Studio (handoff, bottom of cloud lane) -->
+      <g transform="translate(940, 850)" filter="url(#cardShadow)">
+        <rect width="600" height="130" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
+        <rect x="0" y="0" width="6" height="130" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="22" y="40" width="44" height="44"/>
+        <text x="80" y="50" font-size="18" font-weight="700" fill="#172125">UiPath Studio</text>
+        <text x="80" y="74" font-size="13" fill="#293940">Receives generated automation bundle from Storage Buckets</text>
+        <g transform="translate(80, 90)">
+          <rect width="240" height="22" rx="4" fill="#172125"/>
+          <text x="120" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">uipath-studio:// deep link</text>
+        </g>
+      </g>
+
+      <!-- ============== BUS-BAR ARROWS (SDK &#8594; UiPath services) ============== -->
+      <!-- Branch Y centers: Apps=135 &#183; CodedAgent=250 &#183; DataFabric=550 &#183; Buckets=745 -->
+      <!-- LLM Gateway and UiPath Skills are NOT on the SDK bus &#8212; called by the Coded Agent internally. -->
+
+      <!-- SDK &#8594; trunk junction (animated) -->
+      <path class="flow" d="M680 640 L820 640" stroke="#FA4616" stroke-width="2.5" fill="none"/>
+
+      <!-- Vertical trunk -->
+      <path class="flow-slow" d="M820 135 L820 745" stroke="#FA4616" stroke-width="2.5" fill="none"/>
+
+      <!-- Junction dot -->
+      <circle cx="820" cy="640" r="5" fill="#FA4616"/>
+
+      <!-- Branch: trunk &#8594; UiPath Apps (y=135) -->
+      <path class="flow" d="M820 135 L935 135" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="125" font-size="11" font-weight="600" fill="#C2320C">auth context</text>
+
+      <!-- Branch: trunk &#8594; Coded Agent (y=250) &#8212; PRIMARY AI path, thicker -->
+      <path class="flow" d="M820 250 L935 250" stroke="#FA4616" stroke-width="3" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="240" font-size="11" font-weight="700" fill="#C2320C">agent calls &#183; primary</text>
+
+      <!-- Branch: trunk &#8594; Data Fabric (y=550) -->
+      <path class="flow" d="M820 550 L935 550" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="540" font-size="11" font-weight="600" fill="#C2320C">Entities CRUD</text>
+
+      <!-- Branch: trunk &#8594; Storage Buckets (y=745) -->
+      <path class="flow" d="M820 745 L935 745" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="735" font-size="11" font-weight="600" fill="#C2320C">uploadFile &#183; getReadUri</text>
+
+      <!-- ============== AGENT-INTERNAL ARROWS (within UiPath cloud) ============== -->
+      <!-- Coded Agent ends at y=310; LLM Gateway / Skills start at y=330 &#8212; short verticals in the 20px gap -->
+
+      <!-- Agent &#8594; LLM Gateway (left half, x-center 1087) -->
+      <path class="flow" d="M1087 310 L1087 326" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="950" y="324" font-size="10" font-weight="600" fill="#C2320C">chat completions</text>
+
+      <!-- Agent &#8594; UiPath Skills (right half, x-center 1393) -->
+      <path class="flow" d="M1393 310 L1393 326" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="1410" y="324" font-size="10" font-weight="600" fill="#C2320C">Word .docx skill</text>
+
+      <!-- ============== BUCKETS &#8594; STUDIO (outside-right gutter, no overlap) ============== -->
+      <!-- Studio center y=915; gutter x=1565 clears card right edge (1540) by 25px -->
+      <path class="flow" d="M1540 745 L1565 745 L1565 915 L1543 915" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <!-- Label in the 20px gap between Buckets (ends y=830) and Studio (starts y=850) -->
+      <g transform="translate(1378, 831)">
+        <rect width="160" height="22" rx="4" fill="white" stroke="#FA4616" stroke-width="1"/>
+        <text x="80" y="15" font-size="11" font-weight="600" fill="#C2320C" text-anchor="middle">code bundle handoff</text>
+      </g>
+
+      <!-- ============== OUTCOME PANEL ============== -->
+      <g transform="translate(20, 1040)">
+        <rect width="1560" height="130" rx="14" fill="#172125"/>
+        <text x="40" y="42" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#FA4616">BUSINESS OUTCOME</text>
+        <text x="40" y="78" font-size="20" font-weight="700" fill="white">Solution-architect work compressed from days to minutes,</text>
+        <text x="40" y="106" font-size="20" font-weight="700" fill="white">delivered as production-ready Studio automations.</text>
+        <text x="980" y="66" font-size="13" fill="#FFE7DE">Coded Agent owns AI orchestration</text>
+        <text x="980" y="88" font-size="13" fill="#FFE7DE">UiPath Skills generates Word .docx</text>
+        <text x="980" y="110" font-size="13" fill="#FFE7DE">Single audit trail in Data Fabric</text>
+        <line x1="960" y1="42" x2="960" y2="114" stroke="#FA4616" stroke-width="2"/>
+      </g>
+    </svg>
+    </div>
+
+    <div class="legend">
+      <span class="swatch user">User</span>
+      <span class="swatch browser">Browser SPA &#183; runs in user&#39;s tab</span>
+      <span class="swatch uipath">UiPath Cloud &#183; managed services</span>
+      <span class="swatch arrow-solid">Solid orange &#183; primary data flow</span>
+      <span class="swatch arrow-dashed">Dashed gray &#183; optional / passive</span>
+      <span style="margin-left:auto;color:#5C6C73">Every UiPath service is reached via the official <strong>@uipath/uipath-typescript</strong> SDK</span>
+    </div>
+  </div>
+</body>
+</html>

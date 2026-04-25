@@ -457,25 +457,29 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-async function createInitialStages(projectId: string): Promise<void> {
+async function createInitialStages(projectId: string): Promise<StageRecord[]> {
   const repo = getEntityRepo();
-  for (let i = 0; i < STAGE_ORDER.length; i++) {
-    const kind = STAGE_ORDER[i]!;
-    await repo.stages.insert({
-      projectId,
-      kind,
-      status: 'pending',
-      sequence: i,
-      ...({ version: 1 } as Partial<StageRecord>),
-    });
-  }
+  // Parallel inserts: each row carries its `sequence` number, so insertion
+  // order is irrelevant. Replaces 4 sequential RTs with one batch.
+  const inserted = await Promise.all(
+    STAGE_ORDER.map((kind, i) =>
+      repo.stages.insert({
+        projectId,
+        kind,
+        status: 'pending',
+        sequence: i,
+        ...({ version: 1 } as Partial<StageRecord>),
+      }),
+    ),
+  );
+  return inserted.sort((a, b) => a.sequence - b.sequence);
 }
 
 export async function uploadFile(
   inputType: 'pdd_doc' | 'video' | 'transcript',
   file: File,
   projectName: string,
-): Promise<{ job_id: string }> {
+): Promise<{ job_id: string; job: Job }> {
   const repo = getEntityRepo();
   const createdAt = nowIso();
   const project = await repo.projects.insert({
@@ -493,42 +497,58 @@ export async function uploadFile(
 
   const artifactKey = crypto.randomUUID();
   const path = rawArtifactPath(project.Id, artifactKey, file.name);
-  await repo.artifacts.insert({
-    projectId: project.Id,
-    kind: inputTypeToArtifactKind(inputType),
-    bucketPath: path,
-    mimeType: file.type || 'application/octet-stream',
-    sizeBytes: file.size,
-  });
-  await uploadArtifact(defaultBucketContext(), path, file);
-
-  await createInitialStages(project.Id);
+  // Once project.Id is known, the artifact entity row, the bucket bytes
+  // upload, and the 4 stage inserts are independent — fan out so we wait
+  // on the slowest, not their sum.
+  const [, , stages] = await Promise.all([
+    repo.artifacts.insert({
+      projectId: project.Id,
+      kind: inputTypeToArtifactKind(inputType),
+      bucketPath: path,
+      mimeType: file.type || 'application/octet-stream',
+      sizeBytes: file.size,
+    }),
+    uploadArtifact(defaultBucketContext(), path, file),
+    createInitialStages(project.Id),
+  ]);
 
   // Kick off ADD in the background so the upload button returns fast and
   // the user lands on the detail page immediately. Polling picks up the
   // running → awaiting_review transition when the LLM completes.
-  await firstStageKickoff(project.Id);
+  const kickoff = await firstStageKickoff(stages);
+
+  // Warm jobCache + return a synthesized Job so the detail page paints
+  // without a round-trip. Polling overwrites within one POLL_INTERVAL_MS.
+  const patched = stages.map((s) =>
+    kickoff && s.Id === kickoff.stageId
+      ? ({ ...s, status: 'running', startedAt: kickoff.startedAt } as StageRecord)
+      : s,
+  );
+  const job = toJob(project, patched);
+  jobCache.set(project.Id, { value: job, at: Date.now() });
 
   invalidateJobsCache();
-  return { job_id: project.Id };
+  return { job_id: project.Id, job };
 }
 
 /**
- * Kick the first stage's LLM run right after upload. The row-level update
- * (status → running) is awaited so the returned job already shows the
- * running state; the LLM itself runs in the background and polling picks
- * up the completion.
+ * Kick the first stage's LLM run right after upload. Caller passes the
+ * just-inserted stages so we don't pay a redundant `forProject` round-trip.
+ * The status → running update is awaited so the optimistic Job reflects
+ * the running state; the LLM itself runs in the background.
  */
-async function firstStageKickoff(projectId: string): Promise<void> {
+async function firstStageKickoff(
+  stages: StageRecord[],
+): Promise<{ stageId: string; startedAt: string } | null> {
   try {
-    const repo = getEntityRepo();
-    const stages = await repo.stages.forProject(projectId);
     const first = stages.find((s) => s.sequence === 0);
-    if (!first) return;
+    if (!first) return null;
+    const repo = getEntityRepo();
+    const startedAt = nowIso();
     await repo.stages.update({
       Id: first.Id,
       status: 'running',
-      startedAt: nowIso(),
+      startedAt,
     });
     const stageId = first.Id;
     void (async () => {
@@ -539,12 +559,17 @@ async function firstStageKickoff(projectId: string): Promise<void> {
         console.error('[firstStageKickoff] runStage failed:', err);
       }
     })();
+    return { stageId, startedAt };
   } catch (err) {
     console.error('[firstStageKickoff] setup failed:', err);
+    return null;
   }
 }
 
-export async function uploadUrl(url: string, projectName: string): Promise<{ job_id: string }> {
+export async function uploadUrl(
+  url: string,
+  projectName: string,
+): Promise<{ job_id: string; job: Job }> {
   const repo = getEntityRepo();
   const createdAt = nowIso();
   const project = await repo.projects.insert({
@@ -559,10 +584,17 @@ export async function uploadUrl(url: string, projectName: string): Promise<{ job
       updatedAt: createdAt,
     } as Partial<ProjectRecord>),
   });
-  await createInitialStages(project.Id);
-  void firstStageKickoff(project.Id);
+  const stages = await createInitialStages(project.Id);
+  const kickoff = await firstStageKickoff(stages);
+  const patched = stages.map((s) =>
+    kickoff && s.Id === kickoff.stageId
+      ? ({ ...s, status: 'running', startedAt: kickoff.startedAt } as StageRecord)
+      : s,
+  );
+  const job = toJob(project, patched);
+  jobCache.set(project.Id, { value: job, at: Date.now() });
   invalidateJobsCache();
-  return { job_id: project.Id };
+  return { job_id: project.Id, job };
 }
 
 export async function saveStageOutput(
@@ -1051,8 +1083,25 @@ export function subscribeJobEvents(
     void tick();
   };
 
-  // First tick fires immediately so the page paints without a 4s wait.
-  void tick();
+  // If the cache is warm (e.g., uploadFile just populated it), paint
+  // synchronously and defer the first network tick by one poll interval.
+  // Cold cache (direct URL load, refresh) keeps the immediate-tick path.
+  const cached = jobCache.get(jobId);
+  if (cached && Date.now() - cached.at < JOB_CACHE_TTL_MS) {
+    options?.onJob?.(cached.value);
+    for (const s of cached.value.stages) {
+      lastByStage[s.id] =
+        s.status === 'running'
+          ? {
+              status: s.status,
+              startedAt: s.started_at ? Date.parse(s.started_at) : Date.now(),
+            }
+          : { status: s.status };
+    }
+    schedule();
+  } else {
+    void tick();
+  }
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', onVisible);
   }

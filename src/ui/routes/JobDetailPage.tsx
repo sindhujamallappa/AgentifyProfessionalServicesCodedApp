@@ -1,6 +1,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"; // useRef still used by EventsConsole
-import { useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Link } from "react-router-dom";
 
 import {
@@ -23,6 +23,11 @@ import {
 import { lazy, Suspense } from "react";
 import { subscribeJobEvents, type AgentEvent } from "@/lib/sse";
 import { countSectionIssues } from "@/lib/placeholders";
+import { pingStageLive } from "@/lib/stageLiveness";
+import {
+  getInFlightStageIds,
+  subscribeInFlightStages,
+} from "../../stages/runtimeState";
 import { StudioHandoffView } from "@/components/StudioHandoffView";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { MermaidPre, MermaidCode } from "@/components/MermaidCode";
@@ -88,8 +93,15 @@ export default function JobDetailPage() {
   const params = useParams<{ id: string }>();
   const jobId = params.id ?? "";
   const navigate = useNavigate();
+  const location = useLocation();
 
-  const [job, setJob] = useState<Job | null>(null);
+  // UploadForm passes the just-created Job via router state so we can
+  // paint the hero + stage rail without waiting for the first poll tick.
+  // Gated on fromUpload so a browser-forward with stale history is ignored.
+  const [job, setJob] = useState<Job | null>(() => {
+    const s = location.state as { job?: Job; fromUpload?: boolean } | null;
+    return s?.fromUpload && s.job?.id === jobId ? s.job : null;
+  });
   const [stage, setStage] = useState<StageDetail | null>(null);
   const [activeStageId, setActiveStageId] = useState<string | null>(null);
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -98,10 +110,117 @@ export default function JobDetailPage() {
   const [cloning, setCloning] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Stages that no live tab is currently executing. Detected via the
+  // BroadcastChannel ping in stageLiveness — see also runStage's responder.
+  const [orphanStages, setOrphanStages] = useState<Set<string>>(() => new Set());
+  const [dismissedOrphans, setDismissedOrphans] = useState<Set<string>>(() => new Set());
+  const lastPingedAt = useRef<Map<string, number>>(new Map());
+  // Tracks whether *this tab* is currently executing any stage of this job.
+  // True only while the runStage Promise is alive in this tab — refreshing
+  // would kill it, so we render the warning popup + chip.
+  const [hasInFlightHere, setHasInFlightHere] = useState(false);
+  // null = closed; 'auto' = popped on first detection of in-flight stage;
+  // 'refresh-attempt' = user pressed Cmd+R/Ctrl+R/F5 mid-run.
+  const [warnReason, setWarnReason] = useState<null | "auto" | "refresh-attempt">(null);
+  const [warnAcknowledged, setWarnAcknowledged] = useState(false);
 
   useEffect(() => {
     fetchHealth().then(setHealth).catch(() => {});
   }, []);
+
+  // Detect orphaned `running` stages: a stage whose row says "running" but
+  // no tab is actually executing it (the original tab refreshed/closed
+  // mid-LLM-call). Skips the first 30s after `started_at` to avoid
+  // false-positives on legitimate slow calls.
+  useEffect(() => {
+    if (!job) return;
+    const GRACE_MS = 30_000;
+    const PING_THROTTLE_MS = 10_000;
+    const now = Date.now();
+    const pings: Promise<void>[] = [];
+    for (const s of job.stages) {
+      if (s.status !== "running") {
+        if (orphanStages.has(s.id)) {
+          setOrphanStages((prev) => {
+            const next = new Set(prev);
+            next.delete(s.id);
+            return next;
+          });
+        }
+        continue;
+      }
+      const startedAt = s.started_at ? Date.parse(s.started_at) : now;
+      if (!Number.isFinite(startedAt) || now - startedAt < GRACE_MS) continue;
+      const lastPing = lastPingedAt.current.get(s.id) ?? 0;
+      if (now - lastPing < PING_THROTTLE_MS) continue;
+      lastPingedAt.current.set(s.id, now);
+      pings.push(
+        pingStageLive(s.id).then((alive) => {
+          setOrphanStages((prev) => {
+            const has = prev.has(s.id);
+            if (alive && has) {
+              const next = new Set(prev);
+              next.delete(s.id);
+              return next;
+            }
+            if (!alive && !has) {
+              const next = new Set(prev);
+              next.add(s.id);
+              return next;
+            }
+            return prev;
+          });
+        }),
+      );
+    }
+    // Fire-and-forget; effect cleanup unnecessary (the ping helper closes
+    // its own BroadcastChannel after timeout).
+    void Promise.all(pings);
+  }, [job, orphanStages]);
+
+  // Subscribe to the tab-local in-flight registry and reflect whether any
+  // stage of THIS job is being executed right here. Auto-opens the warning
+  // popup the first time we detect an in-flight run (per page load).
+  useEffect(() => {
+    const update = () => {
+      const inFlight = getInFlightStageIds();
+      const matches = job?.stages.some((s) => inFlight.has(s.id)) ?? false;
+      setHasInFlightHere(matches);
+      if (matches && !warnAcknowledged) {
+        setWarnReason((r) => r ?? "auto");
+      }
+    };
+    update();
+    return subscribeInFlightStages(update);
+  }, [job, warnAcknowledged]);
+
+  // Intercept keyboard reload (Cmd+R / Ctrl+R / F5) while a run is in
+  // flight in this tab and show our custom popup instead of letting the
+  // browser fire its generic beforeunload prompt.
+  //
+  // Caveats:
+  //   - Toolbar-reload + tab-close still go through the native beforeunload
+  //     prompt (registered in runStage); the browser doesn't expose those
+  //     events to JS for interception.
+  //   - Safari: Cmd+R is handled at the browser level *before* the page's
+  //     keydown event in most versions, and preventDefault() on it is
+  //     ignored. We listen in the capture phase on document to give it the
+  //     best chance, but if Safari swallows the event the native
+  //     beforeunload prompt is the fallback.
+  useEffect(() => {
+    if (!hasInFlightHere) return;
+    const onKey = (e: KeyboardEvent) => {
+      const isReloadKey =
+        e.key === "F5" ||
+        ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r");
+      if (!isReloadKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setWarnReason("refresh-attempt");
+    };
+    document.addEventListener("keydown", onKey, { capture: true });
+    return () => document.removeEventListener("keydown", onKey, { capture: true });
+  }, [hasInFlightHere]);
 
   // Manual refresh used by mutation handlers and the error-banner Retry
   // button. Polling is owned by subscribeJobEvents below; this just bursts
@@ -115,6 +234,29 @@ export default function JobDetailPage() {
       setError(e instanceof Error ? e.message : String(e));
     }
   }, [jobId]);
+
+  // Restart by stage id, used by the orphan banner. Mirrors onRestart but
+  // doesn't depend on the active stage.
+  const onRestartOrphan = useCallback(
+    async (stageId: string) => {
+      setRestarting(true);
+      setError(null);
+      try {
+        await restartStage(stageId);
+        setOrphanStages((prev) => {
+          const next = new Set(prev);
+          next.delete(stageId);
+          return next;
+        });
+        await handleRefresh();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setRestarting(false);
+      }
+    },
+    [handleRefresh],
+  );
 
   const onApprove = async () => {
     if (!stage) return;
@@ -360,6 +502,100 @@ export default function JobDetailPage() {
 
   return (
     <div className="relative min-h-screen">
+      {/* "Agent is running" warning popup. Two trigger paths:
+            - 'auto':            shown the moment runStage starts in this tab.
+            - 'refresh-attempt': shown when user presses Cmd+R/Ctrl+R/F5
+                                 (we intercept and show this instead of the
+                                 browser's generic native prompt).
+          Browsers don't allow custom HTML in the actual beforeunload prompt,
+          so toolbar-reload / tab-close still fall through to the native
+          prompt as a backstop. */}
+      {warnReason !== null && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="agent-running-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-uipath-line bg-white p-6 shadow-2xl">
+            <div className="flex items-start gap-4">
+              <div className="flex h-12 w-12 shrink-0 animate-pulse items-center justify-center rounded-full bg-uipath-orange text-white">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 2v4" />
+                  <path d="M12 18v4" />
+                  <path d="m4.93 4.93 2.83 2.83" />
+                  <path d="m16.24 16.24 2.83 2.83" />
+                  <path d="M2 12h4" />
+                  <path d="M18 12h4" />
+                  <path d="m4.93 19.07 2.83-2.83" />
+                  <path d="m16.24 7.76 2.83-2.83" />
+                </svg>
+              </div>
+              <div className="flex-1 min-w-0">
+                <h2 id="agent-running-title" className="text-lg font-semibold text-uipath-ink">
+                  {warnReason === "refresh-attempt"
+                    ? "Refresh this page?"
+                    : "Agent is generating your document"}
+                </h2>
+                <p className="mt-2 text-sm text-uipath-muted">
+                  {warnReason === "refresh-attempt"
+                    ? "The agent is still running. Refreshing will cancel the run and the LLM response cannot be recovered — you'll have to restart the stage from scratch."
+                    : "Please don't refresh this page, close the tab, or click the back button while the run is in progress. The LLM response can't be recovered if the call is interrupted, and you'll have to restart the stage from scratch."}
+                </p>
+                <div className="mt-4 flex items-center justify-end gap-2">
+                  {warnReason === "refresh-attempt" ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setWarnReason(null)}
+                        className="btn-ghost"
+                      >
+                        Stay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="rounded-md border border-uipath-danger/40 bg-white px-4 py-2 font-medium text-uipath-danger transition hover:bg-uipath-danger/10"
+                      >
+                        Refresh anyway
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWarnAcknowledged(true);
+                        setWarnReason(null);
+                      }}
+                      className="btn-primary"
+                    >
+                      Got it
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Persistent chip after dismissal — keeps the warning visible without
+          blocking the workspace. Click re-opens the full modal. */}
+      {hasInFlightHere && warnReason === null && (
+        <button
+          type="button"
+          onClick={() => setWarnReason("auto")}
+          className="fixed right-4 top-20 z-40 flex items-center gap-2 rounded-full bg-uipath-orange px-3 py-1.5 text-xs font-semibold text-white shadow-lg transition hover:bg-uipath-orangeDark"
+          title="Agent is running — click for details"
+        >
+          <span className="relative flex h-2 w-2">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
+          </span>
+          Agent running — don't refresh
+        </button>
+      )}
+
       {/* ============================================================
           Mission Control Hero — dark navy banner with stage status,
           agent identity, elapsed time, and horizontal progress.
@@ -428,6 +664,59 @@ export default function JobDetailPage() {
             </button>
           </div>
         )}
+
+        {/* Orphan-stage banner — surfaces stages whose row says "running"
+            but no live tab is executing them (refresh / tab-close mid-run).
+            Shows within ~2s of mount via the pingStageLive probe; the
+            10-min STALE_RUNNING_THRESHOLD_MS in dataAdapter.ts is the
+            backstop, this gives the user a fast manual recovery. */}
+        {(() => {
+          const visibleOrphans = job.stages.filter(
+            (s) => orphanStages.has(s.id) && !dismissedOrphans.has(s.id),
+          );
+          if (visibleOrphans.length === 0) return null;
+          return (
+            <div className="mb-4 space-y-2">
+              {visibleOrphans.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-uipath-warning/30 bg-uipath-warning/5 px-3 py-2 text-sm text-uipath-warning"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold">{s.kind.toUpperCase()} stage stopped.</span>{" "}
+                    <span>
+                      Started in another session and is no longer running. The LLM
+                      response was lost when the tab refreshed or closed.
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onRestartOrphan(s.id)}
+                      disabled={restarting}
+                      className="rounded-md border border-uipath-warning/40 bg-white px-2.5 py-1 text-xs font-semibold text-uipath-warning transition hover:bg-uipath-warning/10 disabled:opacity-50"
+                    >
+                      Restart
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDismissedOrphans((prev) => {
+                          const next = new Set(prev);
+                          next.add(s.id);
+                          return next;
+                        })
+                      }
+                      className="rounded-md px-2.5 py-1 text-xs font-semibold text-uipath-muted transition hover:text-uipath-ink"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
         <div className="flex gap-4 items-start">
           <div className="flex-1 min-w-0 space-y-4">

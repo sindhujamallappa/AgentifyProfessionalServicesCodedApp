@@ -14,6 +14,7 @@ import { asddStageDefinition } from './asdd';
 import { codeGenStageDefinition } from './codeGen';
 import { testCasesStageDefinition } from './testCases';
 import { getStageDefinition, registerStage } from './registry';
+import { markStageRunning, markStageStopped } from './runtimeState';
 import type { PreviousStageOutput, StageDefinition, StageInput, StageKind } from './types';
 
 let registered = false;
@@ -42,6 +43,49 @@ async function failStage(stageId: string, msg: string): Promise<void> {
 
 export async function runStage(stageId: string): Promise<void> {
   console.log(`[runStage] start stageId=${stageId}`);
+  // Guards for the entire run window:
+  //   - beforeunload: prompt the user before they refresh/close the tab,
+  //     since the LLM fetch dies with the tab and the response cannot be
+  //     recovered (UiPath gateway is sync, no resumable session).
+  //   - BroadcastChannel: reply to liveness pings from other tabs so they
+  //     can tell this stage is being executed somewhere. See
+  //     src/ui/lib/stageLiveness.ts.
+  const beforeUnloadGuard = (e: BeforeUnloadEvent) => {
+    e.preventDefault();
+    e.returnValue = '';
+  };
+  let bc: BroadcastChannel | null = null;
+  let onPing: ((e: MessageEvent) => void) | null = null;
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', beforeUnloadGuard);
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel('agentify-stage-runs');
+      onPing = (e: MessageEvent) => {
+        const msg = e.data as { type?: string; stageId?: string } | null;
+        if (msg?.type === 'who-runs' && msg.stageId === stageId) {
+          bc?.postMessage({ type: 'i-run', stageId });
+        }
+      };
+      bc.addEventListener('message', onPing);
+    }
+  }
+  markStageRunning(stageId);
+
+  try {
+    return await runStageInner(stageId);
+  } finally {
+    markStageStopped(stageId);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('beforeunload', beforeUnloadGuard);
+    }
+    if (bc && onPing) {
+      bc.removeEventListener('message', onPing);
+      bc.close();
+    }
+  }
+}
+
+async function runStageInner(stageId: string): Promise<void> {
   ensureRegistered();
   const repo = getEntityRepo();
   const cfg = loadConfig();

@@ -51,9 +51,12 @@ export function UploadForm() {
       return;
     }
     setSubmitting(true);
+    // Warm the JobDetailPage chunk in parallel with the upload round-trip
+    // so the route is parsed by the time we navigate.
+    void import("@/routes/JobDetailPage");
     try {
-      const { job_id } = await uploadFile(tab, file, trimmedName);
-      navigate(`/jobs/${job_id}`);
+      const { job_id, job } = await uploadFile(tab, file, trimmedName);
+      navigate(`/jobs/${job_id}`, { state: { job, fromUpload: true } });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSubmitting(false);
