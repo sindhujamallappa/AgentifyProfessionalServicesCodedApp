@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"; // useRef still used by EventsConsole
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { Link } from "react-router-dom";
 
@@ -21,17 +21,11 @@ import {
   type StageSummary,
 } from "@/lib/api";
 import { lazy, Suspense } from "react";
-import { subscribeJobEvents, type AgentEvent } from "@/lib/sse";
+import { subscribeJobEvents } from "@/lib/sse";
 import { countSectionIssues } from "@/lib/placeholders";
 import { pingStageLive } from "@/lib/stageLiveness";
-import {
-  getInFlightStageIds,
-  subscribeInFlightStages,
-} from "../../stages/runtimeState";
 import { StudioHandoffView } from "@/components/StudioHandoffView";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
-import { MermaidPre, MermaidCode } from "@/components/MermaidCode";
-import { JobImage } from "@/components/JobImage";
 
 // Lazy-load the heavy review/edit surfaces so the JobDetail chunk stays
 // small. None of these are needed for the streaming-while-running view
@@ -86,9 +80,6 @@ const STAGE_VIEW_LABELS: Record<string, string> = {
 };
 import "streamdown/styles.css";
 
-// Streamdown is client-only; lazy-load so it stays out of the SSR bundle.
-const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
-
 export default function JobDetailPage() {
   const params = useParams<{ id: string }>();
   const jobId = params.id ?? "";
@@ -115,14 +106,6 @@ export default function JobDetailPage() {
   const [orphanStages, setOrphanStages] = useState<Set<string>>(() => new Set());
   const [dismissedOrphans, setDismissedOrphans] = useState<Set<string>>(() => new Set());
   const lastPingedAt = useRef<Map<string, number>>(new Map());
-  // Tracks whether *this tab* is currently executing any stage of this job.
-  // True only while the runStage Promise is alive in this tab — refreshing
-  // would kill it, so we render the warning popup + chip.
-  const [hasInFlightHere, setHasInFlightHere] = useState(false);
-  // null = closed; 'auto' = popped on first detection of in-flight stage;
-  // 'refresh-attempt' = user pressed Cmd+R/Ctrl+R/F5 mid-run.
-  const [warnReason, setWarnReason] = useState<null | "auto" | "refresh-attempt">(null);
-  const [warnAcknowledged, setWarnAcknowledged] = useState(false);
 
   useEffect(() => {
     fetchHealth().then(setHealth).catch(() => {});
@@ -177,50 +160,6 @@ export default function JobDetailPage() {
     // its own BroadcastChannel after timeout).
     void Promise.all(pings);
   }, [job, orphanStages]);
-
-  // Subscribe to the tab-local in-flight registry and reflect whether any
-  // stage of THIS job is being executed right here. Auto-opens the warning
-  // popup the first time we detect an in-flight run (per page load).
-  useEffect(() => {
-    const update = () => {
-      const inFlight = getInFlightStageIds();
-      const matches = job?.stages.some((s) => inFlight.has(s.id)) ?? false;
-      setHasInFlightHere(matches);
-      if (matches && !warnAcknowledged) {
-        setWarnReason((r) => r ?? "auto");
-      }
-    };
-    update();
-    return subscribeInFlightStages(update);
-  }, [job, warnAcknowledged]);
-
-  // Intercept keyboard reload (Cmd+R / Ctrl+R / F5) while a run is in
-  // flight in this tab and show our custom popup instead of letting the
-  // browser fire its generic beforeunload prompt.
-  //
-  // Caveats:
-  //   - Toolbar-reload + tab-close still go through the native beforeunload
-  //     prompt (registered in runStage); the browser doesn't expose those
-  //     events to JS for interception.
-  //   - Safari: Cmd+R is handled at the browser level *before* the page's
-  //     keydown event in most versions, and preventDefault() on it is
-  //     ignored. We listen in the capture phase on document to give it the
-  //     best chance, but if Safari swallows the event the native
-  //     beforeunload prompt is the fallback.
-  useEffect(() => {
-    if (!hasInFlightHere) return;
-    const onKey = (e: KeyboardEvent) => {
-      const isReloadKey =
-        e.key === "F5" ||
-        ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r");
-      if (!isReloadKey) return;
-      e.preventDefault();
-      e.stopPropagation();
-      setWarnReason("refresh-attempt");
-    };
-    document.addEventListener("keydown", onKey, { capture: true });
-    return () => document.removeEventListener("keydown", onKey, { capture: true });
-  }, [hasInFlightHere]);
 
   // Manual refresh used by mutation handlers and the error-banner Retry
   // button. Polling is owned by subscribeJobEvents below; this just bursts
@@ -343,67 +282,15 @@ export default function JobDetailPage() {
     }
   }, [job, navigate]);
 
-  // Live events (from SSE) — feeds the mission console event feed + the
-  // "current activity" card. We keep the last ~200 events so the feed
-  // doesn't grow unbounded during long runs.
-  const [events, setEvents] = useState<AgentEvent[]>([]);
-  // Accumulated token deltas, rendered as live markdown in the preview
-  // card. Reset whenever a new stage starts so the preview mirrors the
-  // current stage's output (not a concatenation of every stage).
-  const [tokenBuffer, setTokenBuffer] = useState<string>("");
-  // Token streaming can fire dozens of deltas per second. We buffer them
-  // in a ref and flush via requestAnimationFrame so React re-renders the
-  // (heavy) Streamdown preview at most once per frame.
-  const tokenBufferRef = useRef<string>("");
-  const tokenFlushScheduled = useRef<boolean>(false);
-
-  // Subscribe to the polling job-event stream. This is also the page's
-  // *only* getJob source — `onJob` updates state on every tick, so we no
-  // longer need a parallel React-side polling loop. `subscribeJobEvents`
-  // is visibility-aware (paused while the tab is hidden) and overlap-safe.
+  // Subscribe to the polling job-event stream. This is the page's *only*
+  // getJob source — `onJob` updates state on every tick. The synthetic
+  // event channel (`onEvent`) used to feed a live timeline + token preview
+  // that have been removed; we ignore it now. `subscribeJobEvents` is
+  // visibility-aware (paused while the tab is hidden) and overlap-safe.
   useEffect(() => {
-    setEvents([]);
-    setTokenBuffer("");
-    tokenBufferRef.current = "";
-    tokenFlushScheduled.current = false;
-
-    const flushTokens = () => {
-      tokenFlushScheduled.current = false;
-      setTokenBuffer(tokenBufferRef.current);
-    };
-
     const unsub = subscribeJobEvents(
       jobId,
-      (ev) => {
-        // Drop pings and any malformed envelope (no type / no timestamp) so
-        // the event feed never renders "NaN:NaN:NaN" rows.
-        if (!ev || !ev.type || ev.type === "ping" || !ev.created_at) return;
-        if (ev.type === "stage.started") {
-          tokenBufferRef.current = "";
-          setTokenBuffer("");
-        }
-        if (ev.type === "agent.token") {
-          const delta = String(ev.payload?.delta ?? "");
-          if (delta) {
-            tokenBufferRef.current += delta;
-            if (!tokenFlushScheduled.current) {
-              tokenFlushScheduled.current = true;
-              requestAnimationFrame(flushTokens);
-            }
-          }
-          // Don't push token events into the event feed — too noisy.
-          return;
-        }
-        setEvents((prev) => {
-          const merged = coalesceEvent(prev, ev);
-          if (merged.length > 200) return merged.slice(-200);
-          return merged;
-        });
-        // No manual refreshJob on stage.completed / stage.failed — the
-        // same tick that emitted the event already pushed a fresh job
-        // through onJob, and the [activeStageId, job?.stages] effect
-        // re-fetches the current stage's detail (cache-deduped).
-      },
+      () => {},
       {
         onJob: (j) => {
           setJob(j);
@@ -446,19 +333,28 @@ export default function JobDetailPage() {
     };
   }, [activeStageId, job?.stages]);
 
-  // Derive the most recent "what is the agent doing RIGHT NOW" string.
-  const currentActivity = useMemo(() => deriveActivity(events), [events]);
+  // "What is the agent doing right now" — drives Hero's status line and
+  // the running-canvas loader subtitle. Derived from the stage's status
+  // and kind; no event feed needed.
+  const currentActivity = useMemo(() => {
+    if (!stage) return "";
+    switch (stage.status) {
+      case "running":
+        return runningSubtitle(stage.kind);
+      case "awaiting_review":
+        return "Awaiting your review";
+      case "approved":
+        return "Approved";
+      case "failed":
+        return "Failed";
+      default:
+        return "";
+    }
+  }, [stage]);
 
   // Bottom drawer state (editor). Starts closed; only the user's click
   // opens it — the page never auto-opens the drawer on load.
   const [drawerOpen, setDrawerOpen] = useState(false);
-
-  // Right-side "Live Activity" drawer. Always open on page load so
-  // reviewers can see the event stream immediately. The user's explicit
-  // toggle is still persisted to localStorage so closing it keeps it
-  // closed for the rest of that session (the default-open resets on
-  // the next page load — deliberate, keeps the visual anchor consistent).
-  const [activityDrawerOpen, setActivityDrawerOpen] = useState(true);
 
   // First-load failure: no job state to render. Show a focused error block
   // with retry — this is the only path that fully replaces the workspace.
@@ -502,100 +398,6 @@ export default function JobDetailPage() {
 
   return (
     <div className="relative min-h-screen">
-      {/* "Agent is running" warning popup. Two trigger paths:
-            - 'auto':            shown the moment runStage starts in this tab.
-            - 'refresh-attempt': shown when user presses Cmd+R/Ctrl+R/F5
-                                 (we intercept and show this instead of the
-                                 browser's generic native prompt).
-          Browsers don't allow custom HTML in the actual beforeunload prompt,
-          so toolbar-reload / tab-close still fall through to the native
-          prompt as a backstop. */}
-      {warnReason !== null && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="agent-running-title"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-uipath-line bg-white p-6 shadow-2xl">
-            <div className="flex items-start gap-4">
-              <div className="flex h-12 w-12 shrink-0 animate-pulse items-center justify-center rounded-full bg-uipath-orange text-white">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 2v4" />
-                  <path d="M12 18v4" />
-                  <path d="m4.93 4.93 2.83 2.83" />
-                  <path d="m16.24 16.24 2.83 2.83" />
-                  <path d="M2 12h4" />
-                  <path d="M18 12h4" />
-                  <path d="m4.93 19.07 2.83-2.83" />
-                  <path d="m16.24 7.76 2.83-2.83" />
-                </svg>
-              </div>
-              <div className="flex-1 min-w-0">
-                <h2 id="agent-running-title" className="text-lg font-semibold text-uipath-ink">
-                  {warnReason === "refresh-attempt"
-                    ? "Refresh this page?"
-                    : "Agent is generating your document"}
-                </h2>
-                <p className="mt-2 text-sm text-uipath-muted">
-                  {warnReason === "refresh-attempt"
-                    ? "The agent is still running. Refreshing will cancel the run and the LLM response cannot be recovered — you'll have to restart the stage from scratch."
-                    : "Please don't refresh this page, close the tab, or click the back button while the run is in progress. The LLM response can't be recovered if the call is interrupted, and you'll have to restart the stage from scratch."}
-                </p>
-                <div className="mt-4 flex items-center justify-end gap-2">
-                  {warnReason === "refresh-attempt" ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setWarnReason(null)}
-                        className="btn-ghost"
-                      >
-                        Stay
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => window.location.reload()}
-                        className="rounded-md border border-uipath-danger/40 bg-white px-4 py-2 font-medium text-uipath-danger transition hover:bg-uipath-danger/10"
-                      >
-                        Refresh anyway
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWarnAcknowledged(true);
-                        setWarnReason(null);
-                      }}
-                      className="btn-primary"
-                    >
-                      Got it
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Persistent chip after dismissal — keeps the warning visible without
-          blocking the workspace. Click re-opens the full modal. */}
-      {hasInFlightHere && warnReason === null && (
-        <button
-          type="button"
-          onClick={() => setWarnReason("auto")}
-          className="fixed right-4 top-20 z-40 flex items-center gap-2 rounded-full bg-uipath-orange px-3 py-1.5 text-xs font-semibold text-white shadow-lg transition hover:bg-uipath-orangeDark"
-          title="Agent is running — click for details"
-        >
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
-          </span>
-          Agent running — don't refresh
-        </button>
-      )}
-
       {/* ============================================================
           Mission Control Hero — dark navy banner with stage status,
           agent identity, elapsed time, and horizontal progress.
@@ -718,72 +520,48 @@ export default function JobDetailPage() {
           );
         })()}
 
-        <div className="flex gap-4 items-start">
-          <div className="flex-1 min-w-0 space-y-4">
-            {/* Approved stages swap the live preview + agent console
-                for an inline read-only draft view with a sticky section
-                TOC. While a stage is still running OR awaiting HITL
-                review, we keep the live panels — the user is actively
-                following the run / reviewing the draft via the bottom
-                drawer at that point.
+        <div className="space-y-4">
+          {/* Approved stages swap the running loader for an inline
+              read-only draft view. While a stage is awaiting HITL review
+              the editable bottom drawer is the user's editing surface.
 
-                Special case: code_gen is a Studio-handoff stage with no
-                streaming LLM output — render the static handoff panel
-                inline at every status and skip the live panels entirely. */}
-            {stage?.kind === "code_gen" ? (
-              <StudioHandoffView stage={stage} readOnly={isApproved} />
-            ) : stage && stage.output && stage.status === "approved" ? (
-              <Suspense fallback={<PanelFallback />}>
-                <CompletedDraftView stage={stage} />
-              </Suspense>
-            ) : stage && stage.output && !isRunning ? (
-              // Generation done, awaiting HITL review — show structured read-only
-              // preview matching the DocumentEditor layout (section numbers, group
-              // headers, cards). The editable drawer is still available below.
-              <Suspense fallback={<PanelFallback />}>
-                <DocumentEditor stage={stage} readOnly={true} />
-              </Suspense>
-            ) : (
-              <StreamingPreview
-                buffer={tokenBuffer}
-                isRunning={isRunning}
-                hasOutput={hasOutput}
-              />
-            )}
+              Special case: code_gen is a Studio-handoff stage with no
+              LLM output — render the static handoff panel inline at
+              every status. */}
+          {stage?.kind === "code_gen" ? (
+            <StudioHandoffView stage={stage} readOnly={isApproved} />
+          ) : stage?.status === "approved" && stage.output ? (
+            <Suspense fallback={<PanelFallback />}>
+              <CompletedDraftView stage={stage} />
+            </Suspense>
+          ) : stage?.status === "awaiting_review" && stage.output ? (
+            // Generation done, awaiting HITL review — show structured
+            // read-only preview matching the DocumentEditor layout. The
+            // editable drawer is still available below.
+            <Suspense fallback={<PanelFallback />}>
+              <DocumentEditor stage={stage} readOnly={true} />
+            </Suspense>
+          ) : stage?.status === "running" ? (
+            <RunningStageCard stage={stage} job={job} health={health} />
+          ) : (
+            // Catch-all: stage is awaiting_review/approved but bucket
+            // content is still loading (refresh on review page), or the
+            // stage hasn't started yet (pending/uploaded), or it's failed.
+            // Skeleton placeholder — visually distinct from the running
+            // card so the user reads it as "data loading", not "agent at
+            // work".
+            <StagePlaceholderCard stage={stage} />
+          )}
 
-            {/* Extracted images are sourced from the BRD/transcript
-                during the PDD ingest step, so they only make sense
-                on the PDD stage. SDD and test_cases derive from the
-                approved PDD content_json, not the original media. */}
-            {stage?.kind === "pdd" && !isApproved && (
-              <Suspense fallback={null}>
-                <ImageGallery jobId={job.id} />
-              </Suspense>
-            )}
-          </div>
-
-          <LiveActivityDrawer
-            open={activityDrawerOpen}
-            onToggle={() => setActivityDrawerOpen((v) => !v)}
-            eventCount={events.length}
-            currentActivity={currentActivity}
-            isRunning={isRunning}
-            showEvents={stage?.kind !== "code_gen"}
-            eventsNode={
-              <EventsConsole
-                events={events}
-                status={status}
-                error={stage?.error ?? null}
-              />
-            }
-            railNode={
-              <SideRail
-                job={job}
-                stage={stage}
-                currentActivity={currentActivity}
-              />
-            }
-          />
+          {/* Extracted images are sourced from the BRD/transcript during
+              the PDD ingest step, so they only make sense on the PDD
+              stage. SDD and test_cases derive from the approved PDD
+              content_json, not the original media. */}
+          {stage?.kind === "pdd" && !isApproved && (
+            <Suspense fallback={null}>
+              <ImageGallery jobId={job.id} />
+            </Suspense>
+          )}
         </div>
       </div>
 
@@ -1225,636 +1003,6 @@ function Hero({
   );
 }
 
-// =======================================================================
-//  Streaming Preview — Claude's accumulated markdown output, live
-// =======================================================================
-
-function StreamingPreview({
-  buffer,
-  isRunning,
-  hasOutput,
-}: {
-  buffer: string;
-  isRunning: boolean;
-  hasOutput: boolean;
-}) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const [collapsed, setCollapsed] = useState(false);
-
-  // Auto-scroll to the bottom as new tokens arrive.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [buffer.length]);
-
-  // Render the accumulated buffer as markdown. We do the same JSON →
-  // section-by-section transformation the old LiveAgentPanel did so the
-  // preview shows real headings instead of raw `"key": "value"` noise.
-  // Also rewrite internal image:// URLs to signed bucket URLs so BRD
-  // screenshots render during streaming instead of as broken <img>.
-  const rawRendered = cleanStreamingJson(buffer);
-  const [rendered, setRendered] = useState(rawRendered);
-  useEffect(() => {
-    resolveImageUrlsInMarkdownAsync(rawRendered).then(setRendered);
-  }, [rawRendered]);
-
-  if (!buffer && !isRunning && !hasOutput) return null;
-
-  return (
-    <section
-      className="flex w-full flex-col rounded-2xl border border-uipath-line bg-white/90 backdrop-blur shadow-card overflow-hidden"
-      style={{ height: "calc(100vh - 32px)", minHeight: 280 }}
-    >
-      <div className="flex items-center justify-between border-b border-uipath-line bg-gradient-to-r from-uipath-cloud to-transparent px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          {isRunning ? (
-            <span className="relative inline-flex h-2 w-2 shrink-0">
-              <span className="absolute inset-0 animate-ping rounded-full bg-uipath-orange opacity-70" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-uipath-orange" />
-            </span>
-          ) : (
-            <span className="h-2 w-2 rounded-full bg-uipath-success" />
-          )}
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-uipath-ink">
-            Live draft preview
-          </span>
-          <span className="text-[10px] text-uipath-muted tabular-nums">
-            · {buffer.length.toLocaleString()} chars
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => setCollapsed((v) => !v)}
-          className="text-[11px] font-semibold text-uipath-orange hover:text-uipath-orangeDark"
-        >
-          {collapsed ? "Expand" : "Collapse"}
-        </button>
-      </div>
-      {!collapsed && (
-        <div
-          ref={scrollRef}
-          className="flex-1 min-h-0 overflow-y-auto px-5 py-4 text-sm leading-relaxed text-uipath-slate streamdown-live"
-        >
-          {buffer ? (
-            <Streamdown parseIncompleteMarkdown urlTransform={streamingUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>{rewriteImageUrlsForRender(rendered)}</Streamdown>
-          ) : (
-            <p className="text-xs italic text-uipath-muted">
-              Waiting for the agent to start producing tokens…
-            </p>
-          )}
-          {isRunning && buffer && (
-            <span className="inline-block w-1.5 h-3.5 bg-uipath-orange ml-0.5 align-middle animate-pulse" />
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-// Pass `image://` URLs through unchanged so the JobImage component
-// override resolves them per-image. Streamdown's default urlTransform
-// would otherwise blank these unknown-scheme URLs.
-function streamingUrlTransform(url: string): string {
-  return url;
-}
-
-// Same JSON-aware pre-processor the old LiveAgentPanel used: Claude streams
-// a single JSON object where each key is an ADD section and each value is a
-// markdown string. Walk the partial buffer, extract every complete (or
-// in-progress) "key": "value" pair, and re-render it as a sequence of
-// `## Section name\n\n<markdown>` blocks so the preview is readable instead
-// of showing raw JSON.
-function cleanStreamingJson(raw: string): string {
-  if (!raw) return "";
-  let s = raw.replace(/^```(?:json)?\s*/i, "");
-  const re = /"([a-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)(?:"|$)/gs;
-
-  const chunks: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(s)) !== null) {
-    const key = m[1];
-    const label = STREAM_SECTION_LABELS[key];
-    if (!label) continue;
-    let value = (m[2] || "")
-      .replace(/\\n/g, "\n")
-      .replace(/\\t/g, "  ")
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, "\\");
-    // Strip leading heading that duplicates the label we are about to add
-    value = value.replace(/^\s*#{1,3}\s+.+\n*/, "");
-    chunks.push(`## ${label}\n\n${value}`);
-  }
-  if (chunks.length === 0) return raw;
-  return chunks.join("\n\n---\n\n");
-}
-
-const STREAM_SECTION_LABELS: Record<string, string> = {
-  // ----- ADD section keys -----
-  document_version_history: "Document Version History",
-  signoff: "Agent Design Document Sign-Off",
-  purpose: "Purpose of the Document",
-  key_roles_contacts: "Key Roles & Contacts",
-  objectives: "Objectives",
-  prerequisites: "Minimum Prerequisites for Automation",
-  process_overview_business_case: "Process Overview and Business Case",
-  applications_used: "Applications Used in the Process",
-  as_is_process_map: "As-Is Process Map",
-  keystrokes_as_is: "Keystrokes Steps (AS-IS)",
-  process_overview_to_be: "Process Overview (TO-BE)",
-  to_be_functional_map: "To-Be Functional Process Map",
-  functional_requirements: "Functional Requirements",
-  non_functional_requirements: "Non-Functional Requirements",
-  solution_io_integration: "Solution Input/Output Integration & Contexts",
-  ixp_taxonomy: "IxP Taxonomy",
-  out_of_scope: "Out of Scope for Automation",
-  known_business_exceptions: "Known Business Exceptions",
-  known_technical_exceptions: "Known Application / Technical Exceptions",
-  unknown_exceptions: "Unknown Exceptions",
-  uat_scope: "UAT Scope",
-  uat_success_matrix: "UAT Success Matrix",
-  continuous_improvement: "Continuous Improvement & Prompt Maintenance",
-  reporting_requirements: "Reporting Requirements",
-  risk_mitigation: "Risk Mitigation & Change Management Considerations",
-  abbreviations: "Abbreviations",
-  // ----- ASDD section keys (mirror ASDD_SECTIONS in backend/app/services/stages/asdd.py) -----
-  purpose_scope: "Purpose & Scope",
-  // `objectives` already declared above (shared with ADD)
-  constraints_assumptions: "Constraints & Assumptions",
-  agentic_ecosystem: "Agentic Ecosystem",
-  high_level_flow_diagram: "High-Level Flow Diagram",
-  agent_role_goals_capabilities: "Agent Role, Goals & Capabilities",
-  io_schema: "Input/Output Schema",
-  tools_integrations: "Tools & Integrations",
-  workflow_specifications: "Workflow Specifications",
-  context_knowledge_sources: "Context & Knowledge Sources",
-  hitl_escalations: "Human-in-the-Loop & Escalations",
-  llm_or_custom_models: "LLM or Custom Models",
-  guardrails_trust_settings: "Guardrails & Trust Settings",
-  evaluation_settings: "Evaluation Settings",
-  studio_web_overview: "Studio Web / Agent Builder Overview",
-  workspace_panels_inspector: "Workspace, Panels & Inspector",
-  testing_playground_iterations: "Testing & Playground Iterations",
-  evaluation_sets_metrics: "Evaluation Sets & Metrics",
-  agent_scoring_optimizer: "Agent Scoring & Optimizer",
-  autopilot_suggestions_refinement: "Autopilot Suggestions & Refinement",
-  monitoring_tracing: "Monitoring & Tracing",
-  environments_orchestrator: "Environments & Orchestrator",
-  integration_maestro: "Integration with Maestro",
-  security_governance: "Security & Governance",
-  monitoring_health: "Monitoring & Health",
-  self_healing_maintenance: "Self-healing & Maintenance",
-  versioning_updates: "Versioning & Updates",
-  data_residency_governance: "Data Residency & Governance",
-  trust_layer_policies: "Trust Layer Policies",
-  escalation_human_safety_controls: "Escalation and Human Safety Controls",
-  nfr_performance: "Performance",
-  nfr_scalability: "Scalability",
-  nfr_reliability: "Reliability",
-  nfr_maintainability: "Maintainability",
-  nfr_usability: "Usability",
-  references: "References",
-  appendix: "Appendix",
-  glossary: "Glossary",
-};
-
-// =======================================================================
-//  Events Console — terminal-style live event feed
-// =======================================================================
-
-function EventsConsole({
-  events,
-  status,
-  error,
-}: {
-  events: AgentEvent[];
-  status: string;
-  error: string | null;
-}) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [events.length]);
-
-  return (
-    <section className="flex h-[60vh] w-full flex-col rounded-2xl border border-uipath-line bg-white/90 text-uipath-slate backdrop-blur shadow-card overflow-hidden">
-      {/* Console header */}
-      <div className="flex items-center justify-between border-b border-uipath-line bg-gradient-to-r from-uipath-cloud to-transparent px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          {/* Traffic-light dots — intentional retro-terminal nod */}
-          <span className="h-2.5 w-2.5 rounded-full bg-uipath-danger/70" />
-          <span className="h-2.5 w-2.5 rounded-full bg-uipath-warning/70" />
-          <span className="h-2.5 w-2.5 rounded-full bg-uipath-success/70" />
-          <span className="ml-2 text-[11px] font-semibold uppercase tracking-wider text-uipath-ink">
-            agent-console
-            <span className="ml-1 text-uipath-muted tabular-nums">
-              · {events.length} events
-            </span>
-          </span>
-        </div>
-        <span className="text-[10px] font-mono text-uipath-muted">
-          {status}
-        </span>
-      </div>
-
-      {/* Event feed */}
-      <div
-        ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto px-4 py-3 font-mono text-[12px] leading-relaxed text-uipath-slate"
-      >
-        {events.length === 0 && (
-          <div className="text-uipath-muted italic">Waiting for agent events…</div>
-        )}
-        {events.map((e) => (
-          <EventLine key={`${e.stage_id}-${e.seq}`} event={e} />
-        ))}
-        {error && (
-          <div className="mt-4 rounded-md border border-uipath-danger/40 bg-uipath-danger/5 p-3">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-uipath-danger mb-1">
-              Error
-            </div>
-            <pre className="text-[11px] whitespace-pre-wrap text-uipath-slate">
-              {error}
-            </pre>
-          </div>
-        )}
-      </div>
-    </section>
-  );
-}
-
-/**
- * Collapse chatty event streams so the console shows one row per logical
- * step instead of one row per emit:
- *   - consecutive `agent.thinking` events replace the previous thinking row
- *     in place (same spot, updated text)
- *   - an `agent.tool_result` for the same tool as the previous row promotes
- *     that row to the "result" state rather than appending a new line
- * Any other event appends normally. Terminal events (stage.completed etc.)
- * always append.
- */
-function coalesceEvent(prev: AgentEvent[], next: AgentEvent): AgentEvent[] {
-  if (prev.length === 0) return [next];
-  const last = prev[prev.length - 1];
-
-  if (next.type === "agent.thinking" && last.type === "agent.thinking") {
-    return [...prev.slice(0, -1), next];
-  }
-
-  if (
-    next.type === "agent.tool_result" &&
-    last.type === "agent.tool_call" &&
-    last.payload?.tool === next.payload?.tool
-  ) {
-    return [
-      ...prev.slice(0, -1),
-      {
-        ...next,
-        seq: last.seq,
-        payload: { ...last.payload, ...next.payload },
-      },
-    ];
-  }
-
-  return [...prev, next];
-}
-
-function EventLine({ event }: { event: AgentEvent }) {
-  const ts = new Date(event.created_at);
-  const valid = !Number.isNaN(ts.getTime());
-  const hh = valid ? ts.getHours().toString().padStart(2, "0") : "--";
-  const mm = valid ? ts.getMinutes().toString().padStart(2, "0") : "--";
-  const ss = valid ? ts.getSeconds().toString().padStart(2, "0") : "--";
-
-  let marker = "•";
-  let color = "text-uipath-muted";
-  let content: React.ReactNode = null;
-
-  switch (event.type) {
-    case "stage.started":
-      marker = "▶";
-      color = "text-uipath-orange";
-      content = (
-        <>
-          <span className="text-uipath-ink font-semibold">STAGE STARTED</span>
-          <span className="text-uipath-muted ml-2">
-            kind={String(event.payload.kind ?? "?")}
-          </span>
-        </>
-      );
-      break;
-    case "stage.completed":
-      marker = "✓";
-      color = "text-uipath-success";
-      content = <span className="text-uipath-success font-semibold">STAGE COMPLETED</span>;
-      break;
-    case "stage.failed":
-      marker = "✕";
-      color = "text-uipath-danger";
-      content = (
-        <>
-          <span className="text-uipath-danger font-semibold">STAGE FAILED</span>
-          <span className="text-uipath-slate ml-2">
-            {String(event.payload.error ?? "").slice(0, 120)}
-          </span>
-        </>
-      );
-      break;
-    case "stage.approved":
-      marker = "★";
-      color = "text-uipath-success";
-      content = <span className="text-uipath-success font-semibold">APPROVED</span>;
-      break;
-    case "stage.progress":
-      marker = "▰";
-      color = "text-uipath-orange/70";
-      content = (
-        <>
-          <span className="text-uipath-ink/80">
-            {String(event.payload.label ?? "")}
-          </span>
-          <span className="text-uipath-muted ml-2 tabular-nums">
-            {String(event.payload.pct ?? 0)}%
-          </span>
-        </>
-      );
-      break;
-    case "agent.thinking":
-      marker = "◇";
-      color = "text-uipath-slate";
-      content = (
-        <span className="italic text-uipath-ink/80">
-          {String(event.payload.text ?? "")}
-        </span>
-      );
-      break;
-    case "agent.tool_call":
-      marker = "⚙";
-      color = "text-uipath-orange";
-      content = (
-        <>
-          <span className="text-uipath-orange font-semibold">TOOL</span>
-          <span className="text-uipath-ink ml-2 font-mono">
-            {String(event.payload.tool ?? "")}
-          </span>
-        </>
-      );
-      break;
-    case "agent.tool_result":
-      marker = "↳";
-      color = "text-uipath-muted";
-      content = (
-        <>
-          <span className="text-uipath-slate">
-            {String(event.payload.tool ?? "")}
-          </span>
-          <span className="text-uipath-muted ml-2">
-            → {String(event.payload.summary ?? "")}
-          </span>
-        </>
-      );
-      break;
-    case "agent.usage": {
-      const inp = Number(event.payload.input_tokens ?? 0);
-      const out = Number(event.payload.output_tokens ?? 0);
-      const tot = Number(event.payload.total_tokens ?? inp + out);
-      const elapsed = event.payload.elapsed_s != null ? ` · ${event.payload.elapsed_s}s` : "";
-      marker = "◈";
-      color = "text-uipath-orange";
-      content = (
-        <>
-          <span className="text-uipath-orange font-semibold">TOKENS</span>
-          <span className="text-uipath-ink ml-2 tabular-nums">
-            <span className="text-uipath-muted">in </span>{inp.toLocaleString()}
-            <span className="text-uipath-muted mx-1">·</span>
-            <span className="text-uipath-muted">out </span>{out.toLocaleString()}
-            <span className="text-uipath-muted mx-1">·</span>
-            <span className="text-uipath-muted">total </span>
-            <span className="font-semibold">{tot.toLocaleString()}</span>
-            {elapsed && <span className="text-uipath-muted">{elapsed}</span>}
-          </span>
-        </>
-      );
-      break;
-    }
-    case "agent.token":
-      // Skip raw tokens in the console — they're surfaced in the activity
-      // ticker at the top instead. Otherwise the feed becomes unreadable.
-      return null;
-    default: {
-      const payloadStr =
-        event.payload == null ? "" : JSON.stringify(event.payload) ?? "";
-      content = (
-        <span className="text-uipath-muted">
-          {event.type}
-          {payloadStr ? `: ${payloadStr.slice(0, 80)}` : ""}
-        </span>
-      );
-      break;
-    }
-  }
-
-  return (
-    <div className="flex items-start gap-2 py-0.5">
-      <span className="w-[66px] shrink-0 text-uipath-ink tabular-nums">
-        {hh}:{mm}:{ss}
-      </span>
-      <span className={`w-4 shrink-0 ${color}`}>{marker}</span>
-      <div className="min-w-0 flex-1">{content}</div>
-    </div>
-  );
-}
-
-// =======================================================================
-//  Live Activity Drawer — collapsible right rail holding the agent
-//  event console + pipeline side rail. When closed it becomes a 44 px
-//  vertical handle showing the event count and a pulse dot when the
-//  agent is running; when open it slides out to 400 px. The canvas
-//  flex-child shrinks automatically because it uses `flex-1 min-w-0`,
-//  so no layout thrash — just a CSS width transition.
-// =======================================================================
-
-function LiveActivityDrawer({
-  open,
-  onToggle,
-  eventCount,
-  currentActivity,
-  isRunning,
-  showEvents,
-  eventsNode,
-  railNode,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  eventCount: number;
-  currentActivity: string;
-  isRunning: boolean;
-  showEvents: boolean;
-  eventsNode: React.ReactNode;
-  railNode: React.ReactNode;
-}) {
-  if (!open) {
-    return (
-      <button
-        type="button"
-        onClick={onToggle}
-        title="Open live activity"
-        aria-label="Open live activity drawer"
-        className="group shrink-0 sticky top-4 self-start w-11 rounded-2xl border border-uipath-line bg-white/90 backdrop-blur hover:border-uipath-orange/60 hover:bg-uipath-orangeSoft/30 transition flex flex-col items-center justify-between py-3 px-1"
-        style={{ height: "calc(100vh - 32px)", minHeight: 280 }}
-      >
-        <span className="flex flex-col items-center gap-1">
-          <svg
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            className="w-4 h-4 text-uipath-muted group-hover:text-uipath-orange"
-            aria-hidden
-          >
-            <path
-              fillRule="evenodd"
-              d="M12.78 5.22a.75.75 0 010 1.06L9.06 10l3.72 3.72a.75.75 0 11-1.06 1.06l-4.25-4.25a.75.75 0 010-1.06l4.25-4.25a.75.75 0 011.06 0z"
-              clipRule="evenodd"
-            />
-          </svg>
-          {isRunning && (
-            <span className="w-1.5 h-1.5 rounded-full bg-uipath-orange animate-pipeline-pulse" />
-          )}
-        </span>
-        <span
-          className="[writing-mode:vertical-rl] rotate-180 text-[10px] font-bold uppercase tracking-[0.14em] text-uipath-muted group-hover:text-uipath-ink whitespace-nowrap"
-        >
-          Live Activity · {eventCount} event{eventCount === 1 ? "" : "s"}
-        </span>
-        <span className="text-[10px] font-bold text-uipath-muted tabular-nums">
-          {eventCount}
-        </span>
-      </button>
-    );
-  }
-
-  return (
-    <aside
-      className="shrink-0 sticky top-4 self-start w-[400px] rounded-2xl border border-uipath-line bg-white/90 backdrop-blur flex flex-col overflow-hidden shadow-card"
-      style={{ maxHeight: "calc(100vh - 32px)" }}
-      aria-label="Live activity"
-    >
-      <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-uipath-line shrink-0 bg-uipath-surface/60">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-uipath-muted">
-            Live Activity
-          </span>
-          {isRunning && (
-            <span
-              className="w-1.5 h-1.5 rounded-full bg-uipath-orange animate-pipeline-pulse shrink-0"
-              aria-label="Agent running"
-            />
-          )}
-          <span className="text-[11px] text-uipath-slate truncate">
-            {currentActivity || `${eventCount} event${eventCount === 1 ? "" : "s"}`}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onToggle}
-          title="Collapse drawer"
-          aria-label="Collapse drawer"
-          className="w-7 h-7 rounded-md text-uipath-muted hover:bg-uipath-cloud flex items-center justify-center shrink-0"
-        >
-          <svg
-            viewBox="0 0 20 20"
-            fill="currentColor"
-            className="w-4 h-4"
-            aria-hidden
-          >
-            <path
-              fillRule="evenodd"
-              d="M7.22 14.78a.75.75 0 010-1.06L10.94 10 7.22 6.28a.75.75 0 011.06-1.06l4.25 4.25a.75.75 0 010 1.06l-4.25 4.25a.75.75 0 01-1.06 0z"
-              clipRule="evenodd"
-            />
-          </svg>
-        </button>
-      </header>
-      <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {showEvents && eventsNode}
-        {railNode}
-      </div>
-    </aside>
-  );
-}
-
-// =======================================================================
-//  Side Rail — what's next + images + stage list
-// =======================================================================
-
-function SideRail({
-  job,
-  stage,
-}: {
-  job: Job;
-  stage: StageDetail | null;
-  currentActivity: string;
-}) {
-  const nextStage = useMemo(() => {
-    const idx = LIFECYCLE_STAGES.findIndex((s) => s.kind === stage?.kind);
-    return idx >= 0 && idx + 1 < LIFECYCLE_STAGES.length
-      ? LIFECYCLE_STAGES[idx + 1]
-      : null;
-  }, [stage?.kind]);
-
-  return (
-    <aside className="space-y-4 lg:sticky lg:top-6 lg:self-start">
-      {/* Up-next card */}
-      {nextStage && (
-        <div className="rounded-2xl border border-uipath-line bg-white/90 backdrop-blur p-4 shadow-card">
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
-            Up next
-          </div>
-          <div className="mt-1 text-sm font-bold text-uipath-ink">
-            {nextStage.label}
-          </div>
-          <div className="mt-0.5 text-[11px] text-uipath-muted">
-            {nextStage.available
-              ? "Will start after you approve."
-              : "Coming soon in a future release."}
-          </div>
-        </div>
-      )}
-
-      {/* Stage list */}
-      <div className="rounded-2xl border border-uipath-line bg-white/90 backdrop-blur p-4 shadow-card">
-        <div className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted mb-2">
-          All stages
-        </div>
-        <div className="space-y-1.5">
-          {LIFECYCLE_STAGES.map((ls) => {
-            const s = job.stages.find((js) => js.kind === ls.kind);
-            const m = statusMeta(s?.status ?? (ls.available ? "pending" : "soon"));
-            const isCurrent = stage?.kind === ls.kind;
-            return (
-              <div
-                key={ls.kind}
-                className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
-                  isCurrent
-                    ? "border-uipath-orange bg-uipath-orangeSoft/40"
-                    : "border-uipath-line bg-white"
-                }`}
-              >
-                <span className={`h-2 w-2 rounded-full shrink-0 ${m.dot}`} />
-                <span className="flex-1 truncate font-semibold text-uipath-ink">
-                  {ls.label}
-                </span>
-                <span className="text-[9px] text-uipath-muted uppercase tracking-wider">
-                  {m.label}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-    </aside>
-  );
-}
 
 // =======================================================================
 //  Bottom drawer — editor slides up when review is ready
@@ -2018,27 +1166,222 @@ function BottomDrawer({
 //  Helpers
 // =======================================================================
 
-function deriveActivity(events: AgentEvent[]): string {
-  // Walk backwards through recent events to find the most descriptive one.
-  for (let i = events.length - 1; i >= 0; i--) {
-    const ev = events[i];
-    if (ev.type === "agent.thinking") {
-      return String(ev.payload.text ?? "Thinking…");
-    }
-    if (ev.type === "agent.tool_call") {
-      return `Calling tool: ${ev.payload.tool ?? ""}`;
-    }
-    if (ev.type === "stage.progress") {
-      return String(ev.payload.label ?? "Working…");
-    }
-    if (ev.type === "stage.started") {
-      return `Starting stage: ${ev.payload.kind ?? ""}`;
-    }
-    if (ev.type === "stage.completed") return "Stage completed";
-    if (ev.type === "stage.approved") return "Stage approved";
-    if (ev.type === "stage.failed") return "Stage failed";
+function runningSubtitle(kind: string | undefined): string {
+  switch (kind) {
+    case "pdd":
+      return "Drafting the Agent Design Document";
+    case "sdd":
+      return "Drafting the Solution Agent Design Document";
+    case "test_cases":
+      return "Generating test cases";
+    case "code_gen":
+      return "Composing the Studio handoff";
+    default:
+      return "Working on it";
   }
-  return "Waiting for first event…";
+}
+
+// =======================================================================
+//  RunningStageCard — main canvas content while a stage is in flight.
+//  Shows progress metadata + an inline "keep this tab open" warning so
+//  the user understands they shouldn't refresh (the LLM call dies with
+//  the tab; UiPath gateway has no resumable session).
+// =======================================================================
+
+function RunningStageCard({
+  stage,
+  job,
+  health,
+}: {
+  stage: StageDetail | null;
+  job: Job;
+  health: HealthInfo | null;
+}) {
+  const stageIdx = LIFECYCLE_STAGES.findIndex((ls) => ls.kind === stage?.kind);
+  // started_at lives on StageSummary, not StageDetail — look it up.
+  const stageSummary = job.stages.find((s) => s.id === stage?.id);
+  const startedAtMs = stageSummary?.started_at
+    ? Date.parse(stageSummary.started_at)
+    : Date.now();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const elapsedMs = Math.max(0, now - startedAtMs);
+
+  return (
+    <section className="overflow-hidden rounded-2xl border border-uipath-line bg-white shadow-card">
+      {/* Header */}
+      <div className="flex items-center gap-4 border-b border-uipath-line bg-uipath-cloud/40 px-6 py-5">
+        <div className="h-12 w-12 shrink-0 animate-spin rounded-full border-2 border-uipath-line border-t-uipath-orange" />
+        <div className="min-w-0">
+          <h2 className="text-lg font-semibold text-uipath-ink">Agent is running…</h2>
+          <p className="mt-0.5 truncate text-sm text-uipath-muted">{runningSubtitle(stage?.kind)}</p>
+        </div>
+      </div>
+
+      {/* Metadata grid */}
+      <dl className="grid grid-cols-2 gap-px bg-uipath-line sm:grid-cols-4">
+        <RunningStat
+          label="Stage"
+          value={stageIdx >= 0 ? `${stageIdx + 1} of ${LIFECYCLE_STAGES.length}` : "—"}
+        />
+        <RunningStat label="Elapsed" value={formatElapsed(elapsedMs)} />
+        <RunningStat label="Model" value={health?.model_display ?? "Loading…"} />
+        <RunningStat label="Source" value={labelForInput(job.input_type)} />
+      </dl>
+
+      {/* Pipeline dots */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-uipath-line px-6 py-4">
+        {LIFECYCLE_STAGES.map((ls, i) => (
+          <div key={ls.kind} className="flex items-center gap-2">
+            <span
+              className={
+                i < stageIdx
+                  ? "h-2 w-2 rounded-full bg-uipath-success"
+                  : i === stageIdx
+                  ? "relative flex h-2 w-2"
+                  : "h-2 w-2 rounded-full bg-uipath-line"
+              }
+            >
+              {i === stageIdx && (
+                <>
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-uipath-orange opacity-75" />
+                  <span className="relative inline-flex h-2 w-2 rounded-full bg-uipath-orange" />
+                </>
+              )}
+            </span>
+            <span
+              className={
+                i === stageIdx
+                  ? "text-xs font-semibold text-uipath-ink"
+                  : i < stageIdx
+                  ? "text-xs text-uipath-muted"
+                  : "text-xs text-uipath-muted/70"
+              }
+            >
+              {ls.label}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* Inline warning — replaces the popup we used to show on start. */}
+      <div className="flex items-start gap-3 border-t border-uipath-warning/20 bg-uipath-warning/5 px-6 py-4">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="mt-0.5 shrink-0 text-uipath-warning"
+          aria-hidden
+        >
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+          <path d="M12 9v4" />
+          <path d="M12 17h.01" />
+        </svg>
+        <div className="min-w-0">
+          <div className="text-sm font-semibold text-uipath-warning">Keep this tab open</div>
+          <p className="mt-0.5 text-xs text-uipath-muted">
+            The agent runs in your browser. Refreshing or closing this tab will cancel the run and the LLM response cannot be recovered — you'll have to restart the stage from scratch.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RunningStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-white px-4 py-3">
+      <div className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
+        {label}
+      </div>
+      <div className="mt-0.5 truncate text-sm font-medium text-uipath-ink" title={value}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+// =======================================================================
+//  StagePlaceholderCard — main canvas content for non-running states
+//  that don't yet have output to render: bucket content loading on
+//  refresh, pending stages, failed stages. Pulsing skeleton lines so it
+//  reads as "data loading", not "agent working".
+// =======================================================================
+
+function StagePlaceholderCard({ stage }: { stage: StageDetail | null }) {
+  const { title, subtitle, tone } = ((): {
+    title: string;
+    subtitle: string;
+    tone: "loading" | "pending" | "failed";
+  } => {
+    if (!stage) {
+      return {
+        title: "Loading stage…",
+        subtitle: "Fetching from the data service",
+        tone: "loading",
+      };
+    }
+    switch (stage.status) {
+      case "awaiting_review":
+      case "approved":
+        return {
+          title: "Loading content…",
+          subtitle: "Fetching the generated draft from storage",
+          tone: "loading",
+        };
+      case "failed":
+        return {
+          title: "Stage failed",
+          subtitle: stage.error?.slice(0, 200) ?? "Something went wrong. Try restarting the stage.",
+          tone: "failed",
+        };
+      case "pending":
+      default:
+        return {
+          title: "Waiting to start",
+          subtitle: "This stage will run after the previous one is approved",
+          tone: "pending",
+        };
+    }
+  })();
+
+  const headerBg =
+    tone === "failed"
+      ? "border-uipath-danger/20 bg-uipath-danger/5"
+      : tone === "pending"
+      ? "border-uipath-line bg-uipath-cloud/40"
+      : "border-uipath-line bg-uipath-cloud/40";
+  const titleColor =
+    tone === "failed" ? "text-uipath-danger" : "text-uipath-ink";
+
+  return (
+    <section className="overflow-hidden rounded-2xl border border-uipath-line bg-white shadow-card">
+      <div className={`border-b ${headerBg} px-6 py-5`}>
+        <h2 className={`text-lg font-semibold ${titleColor}`}>{title}</h2>
+        <p className="mt-0.5 text-sm text-uipath-muted">{subtitle}</p>
+      </div>
+      {/* Skeleton lines mimicking a document — only animate for the
+          "loading" tone so failed/pending don't look like work in flight. */}
+      <div className="space-y-3 p-6">
+        <div className={`h-4 w-1/3 rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+        <div className={`h-3 w-full rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+        <div className={`h-3 w-5/6 rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+        <div className={`h-3 w-2/3 rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+        <div className={`mt-6 h-4 w-1/4 rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+        <div className={`h-3 w-full rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+        <div className={`h-3 w-4/5 rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+        <div className={`h-3 w-3/4 rounded bg-uipath-line ${tone === "loading" ? "animate-pulse" : ""}`} />
+      </div>
+    </section>
+  );
 }
 
 function labelForInput(t: Job["input_type"]) {

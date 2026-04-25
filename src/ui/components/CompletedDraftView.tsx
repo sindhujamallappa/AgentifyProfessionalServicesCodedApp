@@ -27,9 +27,9 @@ function previewUrlTransform(url: string): string {
 
 // =======================================================================
 //  CompletedDraftView — inline read-only view of an approved stage.
-//  Replaces the StreamingPreview + EventsConsole row in
-//  jobs/[id]/page.tsx so the user can read the full draft on the page
-//  itself, with a sticky section TOC for navigation.
+//  Renders in JobDetailPage's main canvas once a stage is approved, so
+//  the user can read the full draft on the page itself, with a sticky
+//  section TOC for navigation.
 //
 //  PDD / SDD: renders the stage's `content_md` via Streamdown and
 //             builds a TOC from H2 headings.

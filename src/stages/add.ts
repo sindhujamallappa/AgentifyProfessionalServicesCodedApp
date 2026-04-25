@@ -63,54 +63,63 @@ export const addStageDefinition: StageDefinition = {
       },
     ];
 
-    const completions: LlmCompletionResult[] = [];
+    // Fire both chunk LLM calls in parallel — they're independent requests
+    // and the wall-clock cost is now max(latencies) instead of the sum.
+    // Each chunk's llmRuns row is inserted inline as soon as that chunk's
+    // completion resolves, so persistence isn't gated on the slower chunk.
+    const completions: LlmCompletionResult[] = await Promise.all(
+      chunks.map(async (chunk, i) => {
+        const systemPrompt = buildAddSystemPrompt({
+          ...(project?.name ? { projectName: project.name } : {}),
+          ...(images.length > 0 ? { images } : {}),
+          sectionSubset: chunk.sections,
+          chunkLabel: chunk.label,
+        });
+        console.log(
+          `[add] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}`,
+        );
+
+        const completion = await chatComplete(
+          {
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature: 0.3,
+            folderId: ctx.folderId,
+            ...(ctx.model ? { model: ctx.model } : {}),
+          },
+          {
+            attempts: 3,
+            baseBackoffMs: 2_000,
+            onRetry: ({ attempt, total, reason }) =>
+              console.warn(`[add] chunk ${i + 1} retry ${attempt}/${total}: ${reason}`),
+          },
+        );
+
+        await repo.llmRuns.insert({
+          stageId: input.stageId,
+          model: completion.model,
+          promptVersion: `${ADD_PROMPT_VERSION}-chunk${i + 1}`,
+          inputTokens: completion.usage.inputTokens,
+          outputTokens: completion.usage.outputTokens,
+          latencyMs: completion.latencyMs,
+          status: 'success',
+        });
+
+        return completion;
+      }),
+    );
+
+    // Merge in deterministic chunk order (chunk 0, then chunk 1) so the
+    // "earlier chunk's real value beats later chunk's placeholder" rule
+    // holds regardless of which chunk's network call resolved first.
+    // Promise.all preserves array order, so completions[i] always pairs
+    // with chunks[i].
     const merged: Record<string, string> = {};
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
-      const systemPrompt = buildAddSystemPrompt({
-        ...(project?.name ? { projectName: project.name } : {}),
-        ...(images.length > 0 ? { images } : {}),
-        sectionSubset: chunk.sections,
-        chunkLabel: chunk.label,
-      });
-      console.log(
-        `[add] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}`,
-      );
-
-      const completion = await chatComplete(
-        {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature: 0.3,
-          maxTokens: 16_000,
-          folderId: ctx.folderId,
-          ...(ctx.model ? { model: ctx.model } : {}),
-        },
-        {
-          attempts: 3,
-          baseBackoffMs: 2_000,
-          onRetry: ({ attempt, total, reason }) =>
-            console.warn(`[add] chunk ${i + 1} retry ${attempt}/${total}: ${reason}`),
-        },
-      );
-      completions.push(completion);
-
-      await repo.llmRuns.insert({
-        stageId: input.stageId,
-        model: completion.model,
-        promptVersion: `${ADD_PROMPT_VERSION}-chunk${i + 1}`,
-        inputTokens: completion.usage.inputTokens,
-        outputTokens: completion.usage.outputTokens,
-        latencyMs: completion.latencyMs,
-        status: 'success',
-      });
-
-      // Parse this chunk against its own key subset so the chunk's keys
-      // land even if the other half hasn't been generated yet. Preserve
-      // earlier chunk values — never overwrite a real value with a later
-      // chunk's placeholder.
+      const completion = completions[i]!;
       const chunkKeys = chunk.sections.map((s) => s.key);
       const chunkJson = safeParseJson(completion.text, {
         keys: chunkKeys,

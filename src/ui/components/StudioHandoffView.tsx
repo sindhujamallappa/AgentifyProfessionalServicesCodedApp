@@ -34,11 +34,11 @@ const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: 
 // =======================================================================
 //  StudioHandoffView — static "code gen lives in UiPath Studio" panel.
 //
-//  Replaces CodeGenEditor on the code_gen stage. The stage handler
-//  (services/stages/code_gen.py) now short-circuits and writes the
-//  handoff markdown (steps + Autopilot briefing) to `content_md`.
-//  This component renders that markdown and exposes one primary
-//  action: "Open in UiPath Studio", which scaffolds or re-opens
+//  Renders on the code_gen stage at every status. The stage handler
+//  short-circuits the LLM path and writes the handoff markdown
+//  (steps + Autopilot briefing) to `content_md`. This component renders
+//  that markdown and exposes one primary action: "Open in UiPath
+//  Studio", which scaffolds or re-opens
 //  `~/Documents/UiPath/<process_name>` via the existing
 //  /open-in-studio route.
 // =======================================================================

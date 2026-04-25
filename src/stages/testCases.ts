@@ -50,7 +50,6 @@ export const testCasesStageDefinition: StageDefinition = {
           { role: 'user', content: userPrompt },
         ],
         temperature: 0.3,
-        maxTokens: 120_000,
         folderId: ctx.folderId,
         ...(ctx.model ? { model: ctx.model } : {}),
       },

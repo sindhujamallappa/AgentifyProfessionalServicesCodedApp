@@ -1032,10 +1032,10 @@ export function subscribeJobEvents(
           }
         }
 
-        // Heartbeat: while still running, emit an `agent.thinking` row so
-        // the LiveAgentPanel reflects forward progress. mergeTimelineItem
-        // in the panel replaces consecutive thinking rows in place, so this
-        // behaves as a live status indicator rather than log spam.
+        // Heartbeat: while still running, emit an `agent.thinking` row.
+        // No UI consumes this today (the live activity drawer was removed),
+        // but keeping it cheaply preserves the stream shape for any future
+        // consumer wired into onEvent.
         if (nextState.status === 'running' && nextState.startedAt !== undefined) {
           const elapsed = Math.max(0, Math.round((Date.now() - nextState.startedAt) / 1000));
           emit('agent.thinking', stageId, stage?.kind, {

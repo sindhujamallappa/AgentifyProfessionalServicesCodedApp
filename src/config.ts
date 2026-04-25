@@ -18,6 +18,7 @@ export interface UiPathRuntimeConfig {
   llm: {
     gatewayPath: string;
     defaultModel: string;
+    maxOutputTokens: number;
   };
 }
 
@@ -87,6 +88,14 @@ export function loadConfig(): UiPathRuntimeConfig {
         readEnv('VITE_UIPATH_LLM_GATEWAY_PATH') ??
         '/agenthub_/llm/api/chat/completions?api-version=2024-08-01-preview',
       defaultModel: readEnv('VITE_UIPATH_LLM_MODEL') ?? 'anthropic.claude-opus-4-7',
+      // Per-call max output tokens. Stages can still override per request,
+      // but unspecified callers (and all current stages) inherit this.
+      maxOutputTokens: (() => {
+        const raw = readEnv('VITE_UIPATH_LLM_MAX_OUTPUT_TOKENS');
+        if (!raw) return 128_000;
+        const n = Number(raw);
+        return Number.isFinite(n) && n > 0 ? n : 128_000;
+      })(),
     },
   };
   return cached;

@@ -14,7 +14,6 @@ import { asddStageDefinition } from './asdd';
 import { codeGenStageDefinition } from './codeGen';
 import { testCasesStageDefinition } from './testCases';
 import { getStageDefinition, registerStage } from './registry';
-import { markStageRunning, markStageStopped } from './runtimeState';
 import type { PreviousStageOutput, StageDefinition, StageInput, StageKind } from './types';
 
 let registered = false;
@@ -69,12 +68,9 @@ export async function runStage(stageId: string): Promise<void> {
       bc.addEventListener('message', onPing);
     }
   }
-  markStageRunning(stageId);
-
   try {
     return await runStageInner(stageId);
   } finally {
-    markStageStopped(stageId);
     if (typeof window !== 'undefined') {
       window.removeEventListener('beforeunload', beforeUnloadGuard);
     }

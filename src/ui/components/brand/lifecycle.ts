@@ -1,6 +1,7 @@
 // Single source of truth for the delivery lifecycle stages shown in the UI.
-// Add new stages here when you build them — the LifecycleStepper and
-// NextStepsPanel will pick them up automatically.
+// Consumed inline by Hero (step chips on JobDetailPage) and stage-label
+// helpers throughout the app — add a new stage here and it shows up
+// automatically.
 
 export type LifecycleStage = {
   kind: string; // must match a stage `kind` in the backend

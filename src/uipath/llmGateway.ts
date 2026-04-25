@@ -142,7 +142,7 @@ function extractText(json: unknown): string {
 function buildBody(req: LlmCompletionRequest, model: string): Record<string, unknown> {
   const body: Record<string, unknown> = {
     messages: toOpenAIMessages(req.messages),
-    max_tokens: req.maxTokens ?? 4096,
+    max_tokens: req.maxTokens ?? loadConfig().llm.maxOutputTokens,
   };
   if (!OPUS_NO_TEMPERATURE_RE.test(model)) {
     body.temperature = req.temperature ?? 0.2;

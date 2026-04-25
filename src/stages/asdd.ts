@@ -48,44 +48,55 @@ export const asddStageDefinition: StageDefinition = {
       },
     ];
 
-    const completions: LlmCompletionResult[] = [];
+    // Fire both chunk LLM calls in parallel — wall-clock cost becomes
+    // max(latencies) instead of sum. Each chunk's llmRuns row is inserted
+    // inline as soon as that chunk's completion resolves.
+    const completions: LlmCompletionResult[] = await Promise.all(
+      chunks.map(async (chunk, i) => {
+        const systemPrompt = buildAsddSystemPrompt({
+          ...(project?.name ? { projectName: project.name } : {}),
+          sectionSubset: chunk.sections,
+          chunkLabel: chunk.label,
+        });
+        console.log(
+          `[asdd] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}`,
+        );
+
+        const completion = await chatComplete(
+          {
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt },
+            ],
+            temperature: 0.3,
+            folderId: ctx.folderId,
+            ...(ctx.model ? { model: ctx.model } : {}),
+          },
+          { attempts: 3, baseBackoffMs: 2_000 },
+        );
+
+        await repo.llmRuns.insert({
+          stageId: input.stageId,
+          model: completion.model,
+          promptVersion: `${ASDD_PROMPT_VERSION}-chunk${i + 1}`,
+          inputTokens: completion.usage.inputTokens,
+          outputTokens: completion.usage.outputTokens,
+          latencyMs: completion.latencyMs,
+          status: 'success',
+        });
+
+        return completion;
+      }),
+    );
+
+    // Merge in deterministic chunk order — Promise.all preserves array
+    // order, so completions[i] always pairs with chunks[i] regardless of
+    // which network call resolved first. Earlier chunk's real value beats
+    // later chunk's empty placeholder.
     const merged: Record<string, string> = {};
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
-      const systemPrompt = buildAsddSystemPrompt({
-        ...(project?.name ? { projectName: project.name } : {}),
-        sectionSubset: chunk.sections,
-        chunkLabel: chunk.label,
-      });
-      console.log(
-        `[asdd] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}`,
-      );
-
-      const completion = await chatComplete(
-        {
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
-          temperature: 0.3,
-          maxTokens: 16_000,
-          folderId: ctx.folderId,
-          ...(ctx.model ? { model: ctx.model } : {}),
-        },
-        { attempts: 3, baseBackoffMs: 2_000 },
-      );
-      completions.push(completion);
-
-      await repo.llmRuns.insert({
-        stageId: input.stageId,
-        model: completion.model,
-        promptVersion: `${ASDD_PROMPT_VERSION}-chunk${i + 1}`,
-        inputTokens: completion.usage.inputTokens,
-        outputTokens: completion.usage.outputTokens,
-        latencyMs: completion.latencyMs,
-        status: 'success',
-      });
-
+      const completion = completions[i]!;
       const chunkKeys = chunk.sections.map((s) => s.key);
       const chunkJson = safeParseJson(completion.text, {
         keys: chunkKeys,
