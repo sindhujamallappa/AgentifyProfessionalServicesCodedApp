@@ -1,7 +1,7 @@
 import { Buckets } from '@uipath/uipath-typescript/buckets';
 import { loadConfig } from '../config';
 import type { StageKind } from '../stages/types';
-import { getSdk } from './client';
+import { getAuthToken, getBaseUrl, getOrgTenantPath, getSdk } from './client';
 
 export interface BucketContext {
   bucketId: number;
@@ -148,4 +148,81 @@ export async function listProjectImages(
     .filter((item) => /\.(png|jpg|jpeg|gif|webp|bmp|svg)$/i.test(item.path))
     .map((item) => item.path.split('/').pop()!)
     .filter(Boolean);
+}
+
+// Lists every file under projects/{projectId}/. Returns the full bucket
+// paths (the form the SDK uses, with the leading slash) so callers can
+// pass them straight to deleteBucketFile.
+export async function listProjectFiles(
+  ctx: BucketContext,
+  projectId: string,
+): Promise<string[]> {
+  assertSafeSegment(projectId, 'projectId');
+  const buckets = await getBuckets();
+  const prefix = `projects/${projectId}/`;
+  const result = await buckets.getFileMetaData(ctx.bucketId, ctx.folderId, { prefix });
+  return result.items.map((item) => item.path).filter(Boolean);
+}
+
+// The SDK's Buckets class doesn't expose a `deleteFile` method (only get /
+// upload / list / getReadUri), so we hit the Orchestrator OData endpoint
+// directly using the SDK's auth token. This is the same DeleteFile action
+// the Studio bucket activities use under the hood.
+export async function deleteBucketFile(
+  ctx: BucketContext,
+  path: string,
+): Promise<void> {
+  const trimmed = path.replace(/^\/+/, '');
+  const [token, baseUrl, orgTenant] = await Promise.all([
+    getAuthToken(),
+    getBaseUrl(),
+    getOrgTenantPath(),
+  ]);
+  const url =
+    `${baseUrl}/${orgTenant}/orchestrator_/odata/Buckets(${ctx.bucketId})` +
+    `/UiPath.Server.Configuration.OData.DeleteFile?path=${encodeURIComponent(trimmed)}`;
+  const res = await fetch(url, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'X-UIPATH-OrganizationUnitId': String(ctx.folderId),
+    },
+  });
+  // Treat 404 as success — the file is already gone, which is the
+  // post-condition we want anyway.
+  if (!res.ok && res.status !== 404) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`DeleteFile ${res.status} ${res.statusText} for ${trimmed}: ${body.slice(0, 200)}`);
+  }
+}
+
+// Removes every blob under projects/{projectId}/. Concurrency-capped so we
+// don't fan out 500 deletes in parallel for image-heavy stages.
+export async function deleteProjectFiles(
+  ctx: BucketContext,
+  projectId: string,
+): Promise<{ deleted: number; failed: number }> {
+  assertSafeSegment(projectId, 'projectId');
+  const paths = await listProjectFiles(ctx, projectId);
+  if (paths.length === 0) return { deleted: 0, failed: 0 };
+  const limit = 6;
+  let cursor = 0;
+  let deleted = 0;
+  let failed = 0;
+  async function pump() {
+    while (cursor < paths.length) {
+      const i = cursor++;
+      try {
+        await deleteBucketFile(ctx, paths[i]);
+        deleted++;
+      } catch (err) {
+        failed++;
+        console.warn('[deleteProjectFiles] failed for', paths[i], err);
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(limit, paths.length) }, () => pump()),
+  );
+  return { deleted, failed };
 }

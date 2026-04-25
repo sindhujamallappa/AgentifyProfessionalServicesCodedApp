@@ -149,13 +149,13 @@
       </svg>
       <div>
         <h1>Agentify Professional Services &#8212; Solution Architecture</h1>
-        <p>Vite + React SPA &#183; 4-stage agentic AI pipeline &#183; direct-to-UiPath, zero backend infrastructure</p>
+        <p>Deployed as a UiPath Managed Coded App &#183; Vite + React SPA &#183; 4-stage agentic AI pipeline &#183; direct-to-UiPath, zero backend infrastructure</p>
       </div>
       <div class="pill">UiPath Coded App</div>
     </div>
 
     <div class="diagram-wrap">
-    <svg class="diagram" viewBox="0 0 1600 1190" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Architecture diagram">
+    <svg class="diagram" viewBox="0 0 1600 1230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Architecture diagram">
       <defs>
         <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M 0 0 L 10 5 L 0 10 z" fill="#172125"/>
@@ -179,45 +179,51 @@
       </defs>
 
       <!-- ============== LANE BACKGROUNDS ============== -->
-      <rect x="20" y="20" width="180" height="1000" rx="14" fill="#EEF2F4" stroke="#B6C2C8" stroke-width="1.5"/>
+      <rect x="20" y="20" width="180" height="1040" rx="14" fill="#EEF2F4" stroke="#B6C2C8" stroke-width="1.5"/>
       <text x="110" y="52" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#5C6C73" text-anchor="middle">USER</text>
 
-      <rect x="220" y="20" width="500" height="1000" rx="14" fill="#E6F2F8" stroke="#99C8DA" stroke-width="1.5"/>
+      <rect x="220" y="20" width="500" height="1040" rx="14" fill="#E6F2F8" stroke="#99C8DA" stroke-width="1.5"/>
       <text x="470" y="52" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#0E40A8" text-anchor="middle">BROWSER &#183; VITE + REACT SPA</text>
 
-      <rect x="900" y="20" width="680" height="1000" rx="14" fill="#FFE7DE" stroke="#FA4616" stroke-width="1.5"/>
+      <rect x="900" y="20" width="680" height="1040" rx="14" fill="#FFE7DE" stroke="#FA4616" stroke-width="1.5"/>
       <text x="1240" y="52" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#C2320C" text-anchor="middle">UiPath CLOUD &#183; MANAGED TENANT</text>
 
       <!-- ============== USER LANE ============== -->
       <g transform="translate(60, 130)">
         <rect width="100" height="120" rx="60" fill="white" stroke="#B6C2C8" stroke-width="2" filter="url(#cardShadow)"/>
-        <g fill="#5C6C73">
-          <circle cx="50" cy="42" r="14"/>
-          <path d="M22 102 L22 84 Q22 64 50 64 Q78 64 78 84 L78 102 Z"/>
-        </g>
+        <!-- Soft halo behind head for depth -->
+        <circle cx="50" cy="42" r="20" fill="#FFE7DE"/>
+        <!-- Head -->
+        <circle cx="50" cy="42" r="13" fill="#FA4616"/>
+        <!-- Subtle highlight on head -->
+        <circle cx="46" cy="38" r="3.5" fill="#FFB89E" opacity="0.7"/>
+        <!-- Shoulders / body silhouette -->
+        <path d="M20 102 L20 86 Q20 64 50 64 Q80 64 80 86 L80 102 Z" fill="#FA4616"/>
+        <!-- V-neck collar accent -->
+        <path d="M42 64 L50 74 L58 64 Z" fill="white"/>
         <text x="50" y="146" font-size="14" font-weight="600" fill="#172125" text-anchor="middle">End User</text>
         <text x="50" y="164" font-size="11" fill="#5C6C73" text-anchor="middle">Solution Architect</text>
       </g>
 
       <!-- ============== BROWSER LANE ============== -->
 
-      <!-- Routes / UI -->
-      <g transform="translate(260, 100)" filter="url(#cardShadow)">
-        <rect width="420" height="100" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
-        <rect x="0" y="0" width="6" height="100" rx="3" fill="#0079BF"/>
-        <text x="24" y="34" font-size="16" font-weight="700" fill="#172125">Routes / UI</text>
-        <text x="24" y="58" font-size="13" fill="#293940">HomePage &#183; JobsPage &#183; JobDetailPage</text>
-        <text x="24" y="78" font-size="11" fill="#5C6C73">React Router &#183; lazy-loaded &#183; Tailwind</text>
+      <!-- 1. Routes / UI -->
+      <g transform="translate(260, 85)" filter="url(#cardShadow)">
+        <rect width="420" height="95" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="95" rx="3" fill="#0079BF"/>
+        <text x="24" y="32" font-size="16" font-weight="700" fill="#172125">Routes / UI</text>
+        <text x="24" y="55" font-size="13" fill="#293940">HomePage &#183; JobsPage &#183; JobDetailPage</text>
+        <text x="24" y="76" font-size="11" fill="#5C6C73">React Router &#183; React.lazy &#183; Tailwind &#183; Streamdown + JobImage</text>
       </g>
 
-      <!-- Stage Pipeline -->
-      <g transform="translate(260, 240)" filter="url(#cardShadow)">
-        <rect width="420" height="160" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
-        <rect x="0" y="0" width="6" height="160" rx="3" fill="#0079BF"/>
-        <text x="24" y="34" font-size="16" font-weight="700" fill="#172125">Stage Pipeline</text>
-        <text x="24" y="56" font-size="12" fill="#5C6C73">4-stage agentic AI workflow &#183; state tracked in Data Fabric</text>
+      <!-- 2. Stage Pipeline -->
+      <g transform="translate(260, 210)" filter="url(#cardShadow)">
+        <rect width="420" height="155" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="155" rx="3" fill="#0079BF"/>
+        <text x="24" y="32" font-size="16" font-weight="700" fill="#172125">Stage Pipeline</text>
+        <text x="24" y="54" font-size="11" fill="#5C6C73">Agentic AI workflow &#183; one runner per stage &#183; src/stages/*</text>
 
-        <g transform="translate(24, 76)">
+        <g transform="translate(24, 72)">
           <g>
             <rect width="84" height="32" rx="16" fill="#FFE7DE" stroke="#FA4616"/>
             <text x="42" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">ADD</text>
@@ -238,91 +244,98 @@
             <text x="42" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">Code Gen</text>
           </g>
         </g>
-        <text x="24" y="138" font-size="11" fill="#5C6C73">Each stage emits versioned content &#8594; bucket + entity row</text>
+        <text x="24" y="125" font-size="11" fill="#5C6C73">ADD / ASDD / Test Cases call the LLM &#183; Code Gen composes a static briefing (no LLM)</text>
+        <text x="24" y="142" font-size="11" fill="#5C6C73">Each stage emits versioned content.json + content.md &#8594; bucket + entity row</text>
       </g>
 
-      <!-- Data Adapter -->
-      <g transform="translate(260, 440)" filter="url(#cardShadow)">
+      <!-- 3a. Stage Engine (left half) -->
+      <g transform="translate(260, 395)" filter="url(#cardShadow)">
+        <rect width="205" height="100" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="100" rx="3" fill="#0079BF"/>
+        <text x="20" y="28" font-size="14" font-weight="700" fill="#172125">Stage Engine</text>
+        <text x="20" y="48" font-size="11" fill="#293940">runStage &#183; dispatch &#183; events</text>
+        <text x="20" y="66" font-size="11" fill="#5C6C73">beforeunload + BroadcastChannel</text>
+        <text x="20" y="84" font-size="11" fill="#5C6C73">src/stages/engine.ts</text>
+      </g>
+
+      <!-- 3b. Export &amp; Source Extract (right half &#8212; browser-only, no SDK) -->
+      <g transform="translate(475, 395)" filter="url(#cardShadow)">
+        <rect width="205" height="100" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
+        <rect x="0" y="0" width="6" height="100" rx="3" fill="#0079BF"/>
+        <text x="20" y="28" font-size="14" font-weight="700" fill="#172125">Export &amp; Extract</text>
+        <text x="20" y="48" font-size="11" fill="#293940">docx &#183; exceljs &#183; jszip</text>
+        <text x="20" y="66" font-size="11" fill="#293940">mammoth &#183; pdfjs-dist</text>
+        <text x="20" y="84" font-size="11" fill="#5C6C73">browser-only &#183; src/export/*</text>
+      </g>
+
+      <!-- 4. Data Adapter -->
+      <g transform="translate(260, 525)" filter="url(#cardShadow)">
         <rect width="420" height="110" rx="10" fill="white" stroke="#99C8DA" stroke-width="1.5"/>
         <rect x="0" y="0" width="6" height="110" rx="3" fill="#0079BF"/>
-        <text x="24" y="34" font-size="16" font-weight="700" fill="#172125">Data Adapter</text>
-        <text x="24" y="58" font-size="13" fill="#293940">Cache &#183; invalidation &#183; visibility-aware polling</text>
-        <text x="24" y="78" font-size="11" fill="#5C6C73">TTL + in-flight dedupe &#183; derived job status</text>
-        <text x="24" y="94" font-size="11" fill="#5C6C73">Single live-feed (no SSE / WebSocket)</text>
+        <text x="24" y="30" font-size="15" font-weight="700" fill="#172125">Data Adapter</text>
+        <text x="24" y="52" font-size="12" fill="#293940">listJobs &#183; getJob &#183; getStage &#183; subscribeJobEvents &#183; saveStageOutput</text>
+        <text x="24" y="71" font-size="11" fill="#5C6C73">TTL cache + in-flight dedupe &#183; visibility-aware polling (4s)</text>
+        <text x="24" y="89" font-size="11" fill="#5C6C73">Derived job status &#183; optimistic approve &#183; uploads Export blobs to buckets</text>
       </g>
 
-      <!-- UiPath SDK -->
-      <g transform="translate(260, 590)" filter="url(#cardShadow)">
-        <rect width="420" height="100" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
-        <rect x="0" y="0" width="6" height="100" rx="3" fill="#FA4616"/>
+      <!-- 5. UiPath SDK &#8212; sole exit boundary to UiPath cloud -->
+      <g transform="translate(260, 665)" filter="url(#cardShadow)">
+        <rect width="420" height="95" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
+        <rect x="0" y="0" width="6" height="95" rx="3" fill="#FA4616"/>
         <use href="#uipath-badge" x="20" y="20" width="36" height="36"/>
         <text x="68" y="36" font-size="16" font-weight="700" fill="#172125">UiPath SDK</text>
         <text x="68" y="58" font-size="13" fill="#293940">@uipath/uipath-typescript</text>
-        <text x="68" y="78" font-size="11" fill="#5C6C73">Auth &#183; Entities &#183; Buckets &#183; Coded Agent client</text>
+        <text x="68" y="78" font-size="11" fill="#5C6C73">Auth &#183; Entities &#183; Buckets &#183; LLM Gateway client (fetch)</text>
       </g>
 
-      <!-- Browser column flow arrows (animated chain) -->
-      <path class="flow-slow" d="M470 200 L470 235" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
-      <path class="flow-slow" d="M470 400 L470 435" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
-      <path class="flow-slow" d="M470 550 L470 585" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <!-- Browser column flow arrows (animated) -->
+      <!-- Routes &#8594; Stage Pipeline -->
+      <path class="flow-slow" d="M470 180 L470 207" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <!-- Stage Pipeline forks into Stage Engine (left) and Export (right) -->
+      <path class="flow-slow" d="M362 365 L362 392" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <path class="flow-slow" d="M577 365 L577 392" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <!-- Stage Engine + Export both feed Data Adapter -->
+      <path class="flow-slow" d="M362 495 L362 522" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <path class="flow-slow" d="M577 495 L577 522" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <!-- Data Adapter &#8594; SDK (sole exit) -->
+      <path class="flow-slow" d="M470 635 L470 662" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
 
-      <!-- User &#8594; Routes (animated) -->
-      <path class="flow-slow" d="M165 195 L255 150" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
-      <text x="180" y="178" font-size="11" fill="#5C6C73" font-style="italic">opens app</text>
+      <!-- User &#8594; Browser (animated) &#8212; user interacts with the SPA running in their browser tab -->
+      <path class="flow-slow" d="M165 195 L255 135" stroke="#172125" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+      <text x="172" y="166" font-size="11" fill="#5C6C73" font-style="italic">uses app in browser</text>
 
-      <!-- ============== UiPath CLOUD LANE (Coded Agent orchestrates AI; SDK no longer calls LLM directly) ============== -->
+      <!-- UiPath Apps &#8594; Browser: bundle delivery (deployed Coded App) -->
+      <!-- Routed at y=68 (above all cards and above the SDK trunk start at y=120) to avoid crossing the trunk. -->
+      <path class="flow" d="M935 68 L685 68" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="730" y="62" font-size="11" font-weight="700" fill="#C2320C">serves bundle &#183; deployed Coded App</text>
+
+      <!-- ============== UiPath CLOUD LANE ============== -->
 
       <!-- 1. UiPath Apps -->
-      <g transform="translate(940, 100)" filter="url(#cardShadow)">
+      <g transform="translate(940, 85)" filter="url(#cardShadow)">
         <rect width="600" height="70" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
         <rect x="0" y="0" width="6" height="70" rx="3" fill="#FA4616"/>
         <use href="#uipath-badge" x="22" y="18" width="34" height="34"/>
-        <text x="68" y="32" font-size="16" font-weight="700" fill="#172125">UiPath Apps</text>
-        <text x="68" y="52" font-size="12" fill="#293940">Hosts the bundle &#183; OAuth context &#183; single-tenant URL</text>
+        <text x="68" y="32" font-size="16" font-weight="700" fill="#172125">UiPath Apps &#183; deployment host</text>
+        <text x="68" y="52" font-size="12" fill="#293940">Serves the deployed bundle to the user&#39;s browser &#183; injects tenant identity via meta tags</text>
       </g>
 
-      <!-- 2. UiPath Coded Agent — orchestration layer (Python + LangGraph) -->
-      <g transform="translate(940, 190)" filter="url(#cardShadow)">
-        <rect width="600" height="120" rx="10" fill="white" stroke="#FA4616" stroke-width="2.5"/>
-        <rect x="0" y="0" width="6" height="120" rx="3" fill="#FA4616"/>
-        <use href="#uipath-badge" x="22" y="22" width="44" height="44"/>
-        <text x="80" y="42" font-size="18" font-weight="700" fill="#172125">UiPath Coded Agent</text>
-        <text x="80" y="62" font-size="12" fill="#5C6C73">Python &#183; LangGraph &#183; hosted on UiPath Serverless</text>
-        <text x="80" y="80" font-size="11" fill="#5C6C73">Stateful AI orchestrator &#8212; owns LLM calls, tool use, multi-step reasoning</text>
-        <g transform="translate(80, 90)">
+      <!-- 2. LLM Gateway -->
+      <g transform="translate(940, 185)" filter="url(#cardShadow)">
+        <rect width="600" height="115" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
+        <rect x="0" y="0" width="6" height="115" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="22" y="22" width="40" height="40"/>
+        <text x="74" y="38" font-size="16" font-weight="700" fill="#172125">LLM Gateway</text>
+        <text x="74" y="58" font-size="11" fill="#5C6C73">Tenant-scoped chat completions &#183; per-call LLMRun audit row (tokens, latency)</text>
+        <text x="74" y="74" font-size="11" fill="#5C6C73">/agenthub_/llm/api/chat/completions?api-version=2024-08-01-preview</text>
+        <g transform="translate(74, 84)">
           <rect width="240" height="22" rx="4" fill="#172125"/>
-          <text x="120" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">replaces direct LLM calls</text>
+          <text x="120" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">anthropic.claude-opus-4-7</text>
         </g>
       </g>
 
-      <!-- 3a. LLM Gateway (left half &#8212; called BY the agent, not the SDK) -->
-      <g transform="translate(940, 330)" filter="url(#cardShadow)">
-        <rect width="295" height="110" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
-        <rect x="0" y="0" width="6" height="110" rx="3" fill="#FA4616"/>
-        <use href="#uipath-badge" x="20" y="18" width="32" height="32"/>
-        <text x="60" y="32" font-size="15" font-weight="700" fill="#172125">LLM Gateway</text>
-        <text x="60" y="50" font-size="10" fill="#5C6C73">Tenant-scoped foundation models</text>
-        <g transform="translate(20, 64)">
-          <rect width="255" height="32" rx="8" fill="#172125"/>
-          <text x="127" y="21" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">claude-opus-4-7</text>
-        </g>
-      </g>
-
-      <!-- 3b. UiPath Skills (right half &#8212; headline skill: Word .docx generator) -->
-      <g transform="translate(1245, 330)" filter="url(#cardShadow)">
-        <rect width="295" height="110" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
-        <rect x="0" y="0" width="6" height="110" rx="3" fill="#FA4616"/>
-        <use href="#uipath-badge" x="20" y="18" width="32" height="32"/>
-        <text x="60" y="32" font-size="15" font-weight="700" fill="#172125">UiPath Skills</text>
-        <text x="60" y="50" font-size="10" fill="#5C6C73">github.com/uipath/skills</text>
-        <g transform="translate(20, 64)">
-          <rect width="255" height="32" rx="8" fill="#172125"/>
-          <text x="127" y="21" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle">Word .docx generator</text>
-        </g>
-      </g>
-
-      <!-- 4. Data Fabric -->
-      <g transform="translate(940, 460)" filter="url(#cardShadow)">
+      <!-- 3. Data Fabric -->
+      <g transform="translate(940, 325)" filter="url(#cardShadow)">
         <rect width="600" height="180" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
         <rect x="0" y="0" width="6" height="180" rx="3" fill="#FA4616"/>
         <use href="#uipath-badge" x="22" y="20" width="36" height="36"/>
@@ -351,107 +364,95 @@
             <text x="52" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">LLMRun</text>
           </g>
         </g>
-        <text x="24" y="148" font-size="11" fill="#5C6C73">Stage entity drives ADD &#8594; ASDD &#8594; Test Cases &#8594; Code Gen lifecycle &#183; derived job status</text>
-        <text x="24" y="164" font-size="11" fill="#5C6C73">Output &gt; 10 KB &#8594; Storage Buckets (preview kept on row)</text>
+        <text x="24" y="148" font-size="11" fill="#5C6C73">Stage row drives ADD &#8594; ASDD &#8594; Test Cases &#8594; Code Gen lifecycle &#183; job status derived at read time</text>
+        <text x="24" y="164" font-size="11" fill="#5C6C73">Output &gt; 10 KB &#8594; Storage Buckets (only contentMd preview kept on row)</text>
       </g>
 
-      <!-- 5. Storage Buckets -->
-      <g transform="translate(940, 660)" filter="url(#cardShadow)">
+      <!-- 4. Storage Buckets -->
+      <g transform="translate(940, 535)" filter="url(#cardShadow)">
         <rect width="600" height="170" rx="10" fill="white" stroke="#FA4616" stroke-width="1.5"/>
         <rect x="0" y="0" width="6" height="170" rx="3" fill="#FA4616"/>
         <use href="#uipath-badge" x="22" y="20" width="36" height="36"/>
         <text x="68" y="34" font-size="16" font-weight="700" fill="#172125">Storage Buckets</text>
-        <text x="68" y="54" font-size="11" fill="#5C6C73">Large content &#183; documents &#183; screenshots &#183; zips</text>
+        <text x="68" y="54" font-size="11" fill="#5C6C73">Source uploads &#183; per-stage output &#183; extracted screenshots &#183; Studio handoff zip</text>
 
         <g transform="translate(24, 76)" font-family="monospace">
           <g>
             <rect width="552" height="26" rx="6" fill="#FFF3EE" stroke="#FA4616" stroke-width="1"/>
             <text x="14" y="18" font-size="12" font-weight="600" fill="#172125">/projects/JOB/raw/</text>
-            <text x="220" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">uploads + extracted images</text>
+            <text x="220" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">uploaded BRD/PDF/transcript + extracted images</text>
           </g>
           <g transform="translate(0, 32)">
             <rect width="552" height="26" rx="6" fill="#FFF3EE" stroke="#FA4616" stroke-width="1"/>
             <text x="14" y="18" font-size="12" font-weight="600" fill="#172125">/projects/JOB/stages/KIND/output/</text>
-            <text x="320" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">content.json + .md + .docx</text>
+            <text x="320" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">content.json + content.md</text>
           </g>
           <g transform="translate(0, 64)">
             <rect width="552" height="26" rx="6" fill="#FFF3EE" stroke="#FA4616" stroke-width="1"/>
             <text x="14" y="18" font-size="12" font-weight="600" fill="#172125">/projects/JOB/stages/code_gen/bundle/</text>
-            <text x="356" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">Studio handoff zip</text>
+            <text x="356" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">Studio handoff .zip</text>
           </g>
         </g>
       </g>
 
-      <!-- 6. UiPath Studio (handoff, bottom of cloud lane) -->
-      <g transform="translate(940, 850)" filter="url(#cardShadow)">
-        <rect width="600" height="130" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
-        <rect x="0" y="0" width="6" height="130" rx="3" fill="#FA4616"/>
-        <use href="#uipath-badge" x="22" y="40" width="44" height="44"/>
-        <text x="80" y="50" font-size="18" font-weight="700" fill="#172125">UiPath Studio</text>
-        <text x="80" y="74" font-size="13" fill="#293940">Receives generated automation bundle from Storage Buckets</text>
-        <g transform="translate(80, 90)">
+      <!-- 5. UiPath Studio (handoff, bottom of cloud lane) -->
+      <g transform="translate(940, 735)" filter="url(#cardShadow)">
+        <rect width="600" height="120" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
+        <rect x="0" y="0" width="6" height="120" rx="3" fill="#FA4616"/>
+        <use href="#uipath-badge" x="22" y="36" width="44" height="44"/>
+        <text x="80" y="44" font-size="18" font-weight="700" fill="#172125">UiPath Studio</text>
+        <text x="80" y="68" font-size="13" fill="#293940">Receives generated automation bundle &#183; opens via deep link or ZIP download</text>
+        <g transform="translate(80, 84)">
           <rect width="240" height="22" rx="4" fill="#172125"/>
           <text x="120" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">uipath-studio:// deep link</text>
         </g>
       </g>
 
       <!-- ============== BUS-BAR ARROWS (SDK &#8594; UiPath services) ============== -->
-      <!-- Branch Y centers: Apps=135 &#183; CodedAgent=250 &#183; DataFabric=550 &#183; Buckets=745 -->
-      <!-- LLM Gateway and UiPath Skills are NOT on the SDK bus &#8212; called by the Coded Agent internally. -->
+      <!-- Branch Y centers: Apps=120 &#183; LLM Gateway=242 &#183; Data Fabric=415 &#183; Buckets=620 -->
 
       <!-- SDK &#8594; trunk junction (animated) -->
-      <path class="flow" d="M680 640 L820 640" stroke="#FA4616" stroke-width="2.5" fill="none"/>
+      <path class="flow" d="M680 712 L820 712" stroke="#FA4616" stroke-width="2.5" fill="none"/>
 
       <!-- Vertical trunk -->
-      <path class="flow-slow" d="M820 135 L820 745" stroke="#FA4616" stroke-width="2.5" fill="none"/>
+      <path class="flow-slow" d="M820 120 L820 712" stroke="#FA4616" stroke-width="2.5" fill="none"/>
 
       <!-- Junction dot -->
-      <circle cx="820" cy="640" r="5" fill="#FA4616"/>
+      <circle cx="820" cy="712" r="5" fill="#FA4616"/>
 
-      <!-- Branch: trunk &#8594; UiPath Apps (y=135) -->
-      <path class="flow" d="M820 135 L935 135" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
-      <text x="828" y="125" font-size="11" font-weight="600" fill="#C2320C">auth context</text>
+      <!-- Branch: trunk &#8594; UiPath Apps (y=120) -->
+      <path class="flow" d="M820 120 L935 120" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="110" font-size="11" font-weight="600" fill="#C2320C">auth context</text>
 
-      <!-- Branch: trunk &#8594; Coded Agent (y=250) &#8212; PRIMARY AI path, thicker -->
-      <path class="flow" d="M820 250 L935 250" stroke="#FA4616" stroke-width="3" fill="none" marker-end="url(#arrow-orange)"/>
-      <text x="828" y="240" font-size="11" font-weight="700" fill="#C2320C">agent calls &#183; primary</text>
+      <!-- Branch: trunk &#8594; LLM Gateway (y=242) &#8212; PRIMARY AI path, thicker -->
+      <path class="flow" d="M820 242 L935 242" stroke="#FA4616" stroke-width="3" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="232" font-size="11" font-weight="700" fill="#C2320C">chat completions &#183; primary</text>
 
-      <!-- Branch: trunk &#8594; Data Fabric (y=550) -->
-      <path class="flow" d="M820 550 L935 550" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
-      <text x="828" y="540" font-size="11" font-weight="600" fill="#C2320C">Entities CRUD</text>
+      <!-- Branch: trunk &#8594; Data Fabric (y=415) -->
+      <path class="flow" d="M820 415 L935 415" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="405" font-size="11" font-weight="600" fill="#C2320C">Entities CRUD</text>
 
-      <!-- Branch: trunk &#8594; Storage Buckets (y=745) -->
-      <path class="flow" d="M820 745 L935 745" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
-      <text x="828" y="735" font-size="11" font-weight="600" fill="#C2320C">uploadFile &#183; getReadUri</text>
-
-      <!-- ============== AGENT-INTERNAL ARROWS (within UiPath cloud) ============== -->
-      <!-- Coded Agent ends at y=310; LLM Gateway / Skills start at y=330 &#8212; short verticals in the 20px gap -->
-
-      <!-- Agent &#8594; LLM Gateway (left half, x-center 1087) -->
-      <path class="flow" d="M1087 310 L1087 326" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
-      <text x="950" y="324" font-size="10" font-weight="600" fill="#C2320C">chat completions</text>
-
-      <!-- Agent &#8594; UiPath Skills (right half, x-center 1393) -->
-      <path class="flow" d="M1393 310 L1393 326" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
-      <text x="1410" y="324" font-size="10" font-weight="600" fill="#C2320C">Word .docx skill</text>
+      <!-- Branch: trunk &#8594; Storage Buckets (y=620) -->
+      <path class="flow" d="M820 620 L935 620" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <text x="828" y="610" font-size="11" font-weight="600" fill="#C2320C">uploadFile &#183; getReadUri</text>
 
       <!-- ============== BUCKETS &#8594; STUDIO (outside-right gutter, no overlap) ============== -->
-      <!-- Studio center y=915; gutter x=1565 clears card right edge (1540) by 25px -->
-      <path class="flow" d="M1540 745 L1565 745 L1565 915 L1543 915" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
-      <!-- Label in the 20px gap between Buckets (ends y=830) and Studio (starts y=850) -->
-      <g transform="translate(1378, 831)">
+      <!-- Studio center y=795; gutter x=1565 clears card right edge (1540) -->
+      <path class="flow" d="M1540 620 L1565 620 L1565 795 L1543 795" stroke="#FA4616" stroke-width="2" fill="none" marker-end="url(#arrow-orange)"/>
+      <!-- Label in the 30px gap between Buckets (ends y=705) and Studio (starts y=735) -->
+      <g transform="translate(1378, 712)">
         <rect width="160" height="22" rx="4" fill="white" stroke="#FA4616" stroke-width="1"/>
         <text x="80" y="15" font-size="11" font-weight="600" fill="#C2320C" text-anchor="middle">code bundle handoff</text>
       </g>
 
       <!-- ============== OUTCOME PANEL ============== -->
-      <g transform="translate(20, 1040)">
+      <g transform="translate(20, 1080)">
         <rect width="1560" height="130" rx="14" fill="#172125"/>
         <text x="40" y="42" font-size="13" font-weight="700" letter-spacing="0.12em" fill="#FA4616">BUSINESS OUTCOME</text>
         <text x="40" y="78" font-size="20" font-weight="700" fill="white">Solution-architect work compressed from days to minutes,</text>
         <text x="40" y="106" font-size="20" font-weight="700" fill="white">delivered as production-ready Studio automations.</text>
-        <text x="980" y="66" font-size="13" fill="#FFE7DE">Coded Agent owns AI orchestration</text>
-        <text x="980" y="88" font-size="13" fill="#FFE7DE">UiPath Skills generates Word .docx</text>
+        <text x="980" y="66" font-size="13" fill="#FFE7DE">Browser-only SPA &#183; no application server</text>
+        <text x="980" y="88" font-size="13" fill="#FFE7DE">LLM Gateway calls audited as LLMRun rows</text>
         <text x="980" y="110" font-size="13" fill="#FFE7DE">Single audit trail in Data Fabric</text>
         <line x1="960" y1="42" x2="960" y2="114" stroke="#FA4616" stroke-width="2"/>
       </g>

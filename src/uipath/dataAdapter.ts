@@ -18,6 +18,7 @@ import {
   type BucketContext,
   codeGenBundlePath,
   defaultBucketContext,
+  deleteProjectFiles,
   downloadArtifact,
   downloadText,
   getDownloadUrl,
@@ -252,14 +253,13 @@ export function invalidateJobsCache(): void {
 
 async function fetchJobsFresh(): Promise<Job[]> {
   const repo = getEntityRepo();
-  // Server-side `status='active'` filter on projects means archived rows
-  // never arrive on the wire. Stages still come down for the whole entity
-  // (the SDK lacks an `IN` operator for the projectId list), but archived
-  // projects' stages drop naturally during the projectId grouping below.
-  const [projects, allStages] = await Promise.all([
-    repo.projects.listActive(),
-    repo.stages.list(),
-  ]);
+  // Server-side filters on both entities keep the dashboard payload bounded:
+  // first fetch active projects, then fetch only the stages whose projectId is
+  // in that active-project set. This avoids scanning every historical stage
+  // row on each Home/Jobs polling tick.
+  const projects = await repo.projects.listActive();
+  if (projects.length === 0) return [];
+  const allStages = await repo.stages.forProjects(projects.map((p) => p.Id));
   const activeIds = new Set(projects.map((p) => p.Id));
   const stagesByProject = new Map<string, StageRecord[]>();
   for (const s of allStages) {
@@ -616,35 +616,59 @@ export async function saveStageOutput(
   content_json: Record<string, unknown>,
 ): Promise<StageOutput> {
   const repo = getEntityRepo();
-  const current = await getStage(id);
-  const existingMd = current.output?.content_md ?? '';
-  const embeddedMd = typeof content_json._md === 'string' ? content_json._md : existingMd;
+  // Autosave should not pay the full getStage() cost. That path downloads
+  // bucket content and queries LLMRun telemetry, which is useful for rendering
+  // but too heavy for every section edit. The row has enough metadata to write
+  // the new bucket objects and bump the version.
+  const stage = await repo.stages.byId(id);
+  if (!stage) throw new Error(`Stage ${id} not found`);
+  const s = stage as StageRecord & {
+    contentMd?: string;
+    version?: number;
+    approvedAt?: string;
+  };
+  const embeddedMd = typeof content_json._md === 'string' ? content_json._md : undefined;
   const json = { ...content_json };
   delete json._md;
 
-  const kind = current.kind as StageKind;
-  const projectId = current.job_id;
+  const kind = stage.kind as StageKind;
+  const projectId = stage.projectId;
   const ctx = defaultBucketContext();
   const jsonPath = stageContentJsonPath(projectId, kind);
   const mdPath = stageContentMdPath(projectId, kind);
+  const nextVersion = (s.version ?? 1) + 1;
 
-  await uploadText(ctx, jsonPath, JSON.stringify(json), 'application/json');
-  await uploadText(ctx, mdPath, embeddedMd, 'text/markdown');
+  const uploads: Promise<void>[] = [
+    uploadText(ctx, jsonPath, JSON.stringify(json), 'application/json'),
+  ];
+  if (embeddedMd !== undefined) {
+    uploads.push(uploadText(ctx, mdPath, embeddedMd, 'text/markdown'));
+  }
+  await Promise.all(uploads);
 
   await repo.stages.update({
     Id: id,
     outputBucketPath: jsonPath,
     ...({
-      contentMd: embeddedMd.slice(0, 9_500),
-      version: (current.output?.version ?? 0) + 1,
+      ...(embeddedMd !== undefined ? { contentMd: embeddedMd.slice(0, 9_500) } : {}),
+      version: nextVersion,
     } as Partial<StageRecord>),
   });
 
   invalidateJobsCache();
   invalidateStageCache(id);
   invalidateJobCache(projectId);
-  const updated = await getStage(id);
-  return updated.output!;
+  return {
+    id,
+    stage_id: id,
+    content_json: json,
+    content_md: embeddedMd ?? s.contentMd ?? '',
+    version: nextVersion,
+    approved_at: s.approvedAt ?? null,
+    token_usage: null,
+    generation_ms: null,
+    run_count: 0,
+  };
 }
 
 export async function approveStage(id: string): Promise<StageDetail> {
@@ -733,11 +757,67 @@ export async function restartStage(id: string): Promise<void> {
   })();
 }
 
+// Hard-delete a project and everything under it: child entity rows
+// (LLMRun + Approval + Artifact + Stage) and every blob under
+// projects/{id}/. Bucket cleanup runs first so a partial failure leaves
+// the entities intact and the user can retry. Order within entities
+// follows FK depth (children before parents) since the entity service
+// does not cascade.
 export async function deleteJob(id: string): Promise<void> {
   const repo = getEntityRepo();
-  await repo.projects.update({ Id: id, status: 'archived' });
+
+  // 1. Best-effort bucket purge. If this fails halfway we keep going —
+  //    the entity rows are still around so the user can retry, and the
+  //    listJobs payload will include the row until step 3 succeeds.
+  try {
+    const result = await deleteProjectFiles(defaultBucketContext(), id);
+    if (result.failed > 0) {
+      console.warn(
+        `[deleteJob] bucket cleanup partial: deleted ${result.deleted}, failed ${result.failed}`,
+      );
+    }
+  } catch (err) {
+    console.warn('[deleteJob] bucket cleanup failed:', err);
+  }
+
+  // 2. Walk the entity graph and remove children. Each call is bounded
+  //    by the project's stage count, so for a 4-stage pipeline this is
+  //    a constant number of round trips.
+  const stages = await repo.stages.forProject(id);
+  const stageIds = stages.map((s) => s.Id);
+  if (stageIds.length > 0) {
+    const [llmRunRows, approvalRows, stageArtifactRows] = await Promise.all([
+      Promise.all(stageIds.map((sid) => repo.llmRuns.forStage(sid))).then((groups) =>
+        groups.flat(),
+      ),
+      Promise.all(stageIds.map((sid) => repo.approvals.forStage(sid))).then((groups) =>
+        groups.flat(),
+      ),
+      Promise.all(stageIds.map((sid) => repo.artifacts.forStage(sid))).then((groups) =>
+        groups.flat(),
+      ),
+    ]);
+    await Promise.all([
+      repo.llmRuns.deleteMany(llmRunRows.map((r) => r.Id)),
+      repo.approvals.deleteMany(approvalRows.map((r) => r.Id)),
+      repo.artifacts.deleteMany(stageArtifactRows.map((r) => r.Id)),
+    ]);
+  }
+  // Project-scoped artifacts (raw uploads) are not tied to a stage.
+  const projectArtifactRows = await repo.artifacts.forProject(id);
+  if (projectArtifactRows.length > 0) {
+    await repo.artifacts.deleteMany(projectArtifactRows.map((r) => r.Id));
+  }
+  if (stageIds.length > 0) {
+    await repo.stages.deleteMany(stageIds);
+  }
+
+  // 3. Finally, the project itself.
+  await repo.projects.delete(id);
+
   invalidateJobsCache();
   invalidateJobCache(id);
+  for (const sid of stageIds) invalidateStageCache(sid);
 }
 
 export async function cloneJob(id: string): Promise<{ job_id: string }> {

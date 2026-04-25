@@ -7,6 +7,7 @@ import { KanbanBoard } from "@/components/KanbanBoard";
 import { InputTypeIcon } from "@/components/InputTypeIcon";
 import { getStatusMeta, getInputTypeLabel } from "@/lib/statusLabels";
 import { formatRelativeTime } from "@/lib/dateFormat";
+import { confirmDeleteJob } from "@/lib/confirms";
 
 type Filter = "all" | Job["status"];
 
@@ -20,11 +21,7 @@ export default function JobsPage() {
   async function handleDelete(jobId: string) {
     const job = jobs?.find((j) => j.id === jobId);
     const label = job?.project_name || job?.source_filename || job?.source_url || jobId.slice(0, 8);
-    if (
-      !window.confirm(
-        `Delete this run permanently?\n\n${label}\n\nThis removes the job, its stages, generated images, and uploaded source files. This cannot be undone.`,
-      )
-    ) {
+    if (!(await confirmDeleteJob(label))) {
       return;
     }
     setDeletingId(jobId);

@@ -27,6 +27,7 @@ import { StudioHandoffView } from "@/components/StudioHandoffView";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { getInputTypeLabel } from "@/lib/statusLabels";
 import { formatDuration } from "@/lib/dateFormat";
+import { confirmDeleteJob } from "@/lib/confirms";
 
 // Lazy-load the heavy review/edit surfaces so the JobDetail chunk stays
 // small. None of these are needed for the streaming-while-running view
@@ -185,26 +186,44 @@ export default function JobDetailPage() {
   }, [jobId]);
 
   // Restart by stage id, used by the orphan banner. Mirrors onRestart but
-  // doesn't depend on the active stage.
+  // doesn't depend on the active stage. Optimistically flips the row to
+  // `running` so the UI moves immediately; the polling tick reconciles.
   const onRestartOrphan = useCallback(
     async (stageId: string) => {
-      setRestarting(true);
       setError(null);
+      setOrphanStages((prev) => {
+        const next = new Set(prev);
+        next.delete(stageId);
+        return next;
+      });
+      setJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              stages: prev.stages.map((s) =>
+                s.id === stageId
+                  ? {
+                      ...s,
+                      status: "running" as const,
+                      started_at: new Date().toISOString(),
+                      completed_at: null,
+                      error: null,
+                    }
+                  : s,
+              ),
+            }
+          : prev,
+      );
+      setRestarting(true);
       try {
         await restartStage(stageId);
-        setOrphanStages((prev) => {
-          const next = new Set(prev);
-          next.delete(stageId);
-          return next;
-        });
-        await handleRefresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setRestarting(false);
       }
     },
-    [handleRefresh],
+    [],
   );
 
   const onApprove = async () => {
@@ -248,23 +267,55 @@ export default function JobDetailPage() {
   }, []);
 
   // Restart the current stage (used by "Restart" on failed stages and
-  // "Reject & retry" during HITL review).
+  // "Reject & retry" during HITL review). Optimistic: flip the active row
+  // to `running` immediately and drop its output so the canvas swaps to
+  // the running-state placeholder; let the polling tick reconcile.
   const onRestart = useCallback(
     async (confirmMessage?: string) => {
       if (!stage) return;
       if (confirmMessage && !window.confirm(confirmMessage)) return;
-      setRestarting(true);
+      const stageId = stage.id;
       setError(null);
+      setStage((prev) =>
+        prev && prev.id === stageId
+          ? {
+              ...prev,
+              status: "running",
+              error: null,
+              output: null,
+              started_at: new Date().toISOString(),
+              completed_at: null,
+            }
+          : prev,
+      );
+      setJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              stages: prev.stages.map((s) =>
+                s.id === stageId
+                  ? {
+                      ...s,
+                      status: "running" as const,
+                      started_at: new Date().toISOString(),
+                      completed_at: null,
+                      error: null,
+                    }
+                  : s,
+              ),
+            }
+          : prev,
+      );
+      setRestarting(true);
       try {
-        await restartStage(stage.id);
-        await handleRefresh();
+        await restartStage(stageId);
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       } finally {
         setRestarting(false);
       }
     },
-    [stage, handleRefresh],
+    [stage],
   );
 
   // Start a brand-new job using the same source file. Redirects to the
@@ -294,11 +345,7 @@ export default function JobDetailPage() {
   const onDelete = useCallback(async () => {
     if (!job) return;
     const label = job.project_name || job.source_filename || job.source_url || job.id.slice(0, 8);
-    if (
-      !window.confirm(
-        `Delete this run permanently?\n\n${label}\n\nThis removes the job, its stages, generated images, and uploaded source files. This cannot be undone.`,
-      )
-    ) {
+    if (!(await confirmDeleteJob(label))) {
       return;
     }
     setDeleting(true);

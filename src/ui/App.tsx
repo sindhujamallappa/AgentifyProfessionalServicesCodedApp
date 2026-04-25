@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import { Logo } from './components/brand/Logo';
 import { ThemeToggle } from './components/ThemeToggle';
+import { ConfirmDialogHost } from './components/ConfirmDialog';
 import './globals.css';
 
 // Route-level code splitting. JobDetailPage transitively pulls in
@@ -59,6 +60,7 @@ export function App() {
         <footer className="border-t border-line2 py-4 text-center text-xs text-uipath-muted">
           Agentify Professional Services · ADD → ASDD → Test Cases → Code Gen · Powered by UiPath
         </footer>
+        <ConfirmDialogHost />
       </div>
     </BrowserRouter>
   );

@@ -9,9 +9,7 @@ import {
   stageDocxUrl,
   type StageDetail,
 } from "@/lib/api";
-import { splitSections, stitchSections } from "@/lib/sectionStitch";
 import { countSectionIssues } from "@/lib/placeholders";
-import { MarkdownUnifiedEditor } from "./MarkdownUnifiedEditor";
 import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { SectionEditor } from "./SectionEditor";
 import { IssueBadge } from "./IssueBadge";
@@ -365,26 +363,21 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   >({});
   const [sectionSaving, setSectionSaving] = useState<Set<string>>(() => new Set());
 
-  // Whole-doc mode state.
-  const [wholeDocEditing, setWholeDocEditing] = useState(false);
-  const [wholeDocMarkdown, setWholeDocMarkdown] = useState<string>(() =>
-    stitchSections(normalize(stage.output?.content_json ?? {}, schema), schema),
-  );
-  const [wholeDocSaving, setWholeDocSaving] = useState(false);
-  const [wholeDocSavedAt, setWholeDocSavedAt] = useState<Date | null>(null);
-  const [wholeDocMissingKeys, setWholeDocMissingKeys] = useState<string[]>([]);
-
   const [error, setError] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const dirtyRef = useRef(false);
-  const wholeDocTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sectionSaveInFlightRef = useRef(false);
+  const sectionSaveDrainRef = useRef<Promise<void> | null>(null);
+  const pendingSectionSaveRef = useRef<{
+    nextDict: Record<string, string>;
+    key: string;
+  } | null>(null);
 
   // Drop pending autosave timers if the editor unmounts mid-debounce so a
   // lazy-loaded reload can't fire setState into a dead component tree.
   useEffect(() => {
     return () => {
-      if (wholeDocTimerRef.current) clearTimeout(wholeDocTimerRef.current);
       if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
     };
   }, []);
@@ -417,17 +410,8 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     if (!dirtyRef.current) {
       const dict = normalize(stage.output?.content_json ?? {}, schema);
       setContent(dict);
-      setWholeDocMarkdown(stitchSections(dict, schema));
     }
   }, [stage.output?.id, stage.output?.version, schema]);
-
-  const tocItems = useMemo(
-    () =>
-      schema.groups.flatMap((g) =>
-        g.keys.map((k) => ({ key: k, label: schema.labels[k] ?? k })),
-      ),
-    [schema],
-  );
 
   // Compute visible group numbers and cascade to H2/H3 section numbers.
   // When a group is entirely hidden (e.g. ixp_taxonomy empty → group 7 gone),
@@ -480,22 +464,52 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   async function saveSectionDict(
     nextDict: Record<string, string>,
     keyForStatus: string,
-  ) {
+  ): Promise<boolean> {
     setSectionSaving((prev) => new Set(prev).add(keyForStatus));
     setError(null);
     try {
       await saveStageOutput(stage.id, nextDict);
-      dirtyRef.current = false;
-      setIsDirty(false);
       setSectionSavedAt((prev) => ({ ...prev, [keyForStatus]: new Date() }));
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setSectionSaving((prev) => {
         const n = new Set(prev);
         n.delete(keyForStatus);
         return n;
       });
+    }
+  }
+
+  async function queueLatestSectionSave(
+    nextDict: Record<string, string>,
+    keyForStatus: string,
+  ): Promise<void> {
+    pendingSectionSaveRef.current = { nextDict, key: keyForStatus };
+    if (!sectionSaveInFlightRef.current) {
+      sectionSaveDrainRef.current = drainSectionSaveQueue();
+    }
+    return sectionSaveDrainRef.current ?? Promise.resolve();
+  }
+
+  async function drainSectionSaveQueue(): Promise<void> {
+    sectionSaveInFlightRef.current = true;
+    let lastSaveSucceeded = false;
+    try {
+      while (pendingSectionSaveRef.current) {
+        const pending = pendingSectionSaveRef.current;
+        pendingSectionSaveRef.current = null;
+        lastSaveSucceeded = await saveSectionDict(pending.nextDict, pending.key);
+      }
+      if (lastSaveSucceeded) {
+        dirtyRef.current = false;
+        setIsDirty(false);
+      }
+    } finally {
+      sectionSaveInFlightRef.current = false;
+      sectionSaveDrainRef.current = null;
     }
   }
 
@@ -508,7 +522,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     sectionTimerRef.current = setTimeout(() => {
       const nextDict = { ...content, [key]: next };
       setContent(nextDict);
-      void saveSectionDict(nextDict, key);
+      void queueLatestSectionSave(nextDict, key);
     }, 1500);
   }
 
@@ -540,7 +554,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     const nextDict = { ...content, [key]: editingDraft };
     setContent(nextDict);
     setEditingKey(null);
-    await saveSectionDict(nextDict, key);
+    await queueLatestSectionSave(nextDict, key);
   }
 
   function toggleCollapsed(key: string) {
@@ -552,90 +566,14 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     });
   }
 
-  // ------------------- Whole-doc save -----------------------------------
-
-  function onWholeDocChange(next: string) {
-    if (readOnly) return;
-    dirtyRef.current = true;
-    setIsDirty(true);
-    setWholeDocMarkdown(next);
-    if (wholeDocTimerRef.current) clearTimeout(wholeDocTimerRef.current);
-    wholeDocTimerRef.current = setTimeout(() => {
-      void doWholeDocSave(next);
-    }, 1500);
-  }
-
-  async function doWholeDocSave(md: string) {
-    const { content: splitContent, missingKeys: missing } = splitSections(
-      md,
-      schema,
-    );
-    setWholeDocMissingKeys(missing);
-    if (missing.length > 0) {
-      setError(
-        `Cannot save — ${missing.length} section marker${
-          missing.length === 1 ? "" : "s"
-        } missing. Restore them and I'll save automatically.`,
-      );
-      return;
-    }
-
-    setWholeDocSaving(true);
-    setError(null);
-    try {
-      await saveStageOutput(stage.id, splitContent);
-      dirtyRef.current = false;
-      setIsDirty(false);
-      setContent(splitContent);
-      setWholeDocSavedAt(new Date());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setWholeDocSaving(false);
-    }
-  }
-
-  function restoreMissingMarkers() {
-    if (wholeDocMissingKeys.length === 0) return;
-    let next = wholeDocMarkdown.trimEnd() + "\n\n";
-    for (const key of wholeDocMissingKeys) {
-      next += `<!-- section:${key} -->\n# ${schema.labels[key] ?? key}\n\n_Restored marker — paste content here._\n\n`;
-    }
-    setWholeDocMarkdown(next);
-    dirtyRef.current = true;
-    if (wholeDocTimerRef.current) clearTimeout(wholeDocTimerRef.current);
-    wholeDocTimerRef.current = setTimeout(() => {
-      void doWholeDocSave(next);
-    }, 200);
-  }
-
-  function enterWholeDoc() {
-    // Rebuild the stitched markdown from the current content dict in case
-    // per-section edits have happened since last whole-doc entry.
-    setWholeDocMarkdown(stitchSections(content, schema));
-    setEditingKey(null);
-    setWholeDocEditing(true);
-  }
-
-  function exitWholeDoc() {
-    // Final commit of any pending whole-doc autosave on the way out.
-    if (wholeDocTimerRef.current) {
-      clearTimeout(wholeDocTimerRef.current);
-      void doWholeDocSave(wholeDocMarkdown);
-    }
-    setWholeDocEditing(false);
-  }
-
   const headerStatus = readOnly
     ? stage.status === "approved" ? "Read-only (approved)" : "Preview"
-    : wholeDocEditing
-      ? wholeDocSaving
-        ? "Saving…"
-        : wholeDocSavedAt
-          ? `Saved ${wholeDocSavedAt.toLocaleTimeString()}`
-          : "Autosave enabled"
-      : editingKey
-        ? "Editing section"
+    : error
+      ? "Save failed"
+    : editingKey
+      ? "Editing section"
+      : isDirty
+        ? "Autosaving…"
         : "View mode";
 
   // Aggregate gaps + placeholders across every section for the header
@@ -688,19 +626,6 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
           )}
         </div>
         <div className="flex items-center gap-3">
-          {!readOnly && (
-            <button
-              type="button"
-              onClick={() => (wholeDocEditing ? exitWholeDoc() : enterWholeDoc())}
-              className={`inline-flex items-center justify-center rounded-md px-4 py-2 text-xs font-medium transition ${
-                wholeDocEditing
-                  ? "bg-uipath-orange text-white hover:bg-uipath-orangeDark shadow-sm"
-                  : "border border-uipath-orange/40 text-uipath-orange hover:bg-uipath-orangeSoft/40 hover:border-uipath-orange"
-              }`}
-            >
-              {wholeDocEditing ? "Done editing" : "Edit whole document"}
-            </button>
-          )}
           <a
             href={stageDocxUrl(stage.id)}
             className="inline-flex items-center justify-center gap-1.5 rounded-md border border-uipath-ink/20 bg-uipath-cloud/50 px-4 py-2 text-xs font-medium text-uipath-ink transition hover:border-uipath-orange hover:text-uipath-orange"
@@ -717,7 +642,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
               ? "text-uipath-muted"
               : headerStatus.startsWith("Saved")
                 ? "text-emerald-600 bg-emerald-50"
-                : headerStatus === "Saving…"
+                : headerStatus === "Autosaving…"
                   ? "text-uipath-orange animate-pulse"
                   : "text-uipath-muted"
           }`}>
@@ -730,30 +655,12 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
       </div>
 
       {error && (
-        <div className="mb-3 rounded-md border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger flex items-center justify-between gap-3">
-          <span>{error}</span>
-          {wholeDocEditing && wholeDocMissingKeys.length > 0 && (
-            <button
-              type="button"
-              onClick={restoreMissingMarkers}
-              className="btn-ghost text-xs shrink-0"
-            >
-              Restore markers
-            </button>
-          )}
+        <div className="mb-3 rounded-md border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
+          {error}
         </div>
       )}
 
-      {wholeDocEditing && !readOnly ? (
-        <MarkdownUnifiedEditor
-          value={wholeDocMarkdown}
-          onChange={onWholeDocChange}
-          readOnly={readOnly}
-          height={720}
-          tocItems={tocItems}
-        />
-      ) : (
-        <div className="space-y-8">
+      <div className="space-y-8">
           {schema.groups.map((group) => {
             const visibleKeys = group.keys.filter(
               (key) =>
@@ -996,8 +903,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
             </section>
             );
           })}
-        </div>
-      )}
+      </div>
     </div>
   );
 }

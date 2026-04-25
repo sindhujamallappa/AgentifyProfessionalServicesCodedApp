@@ -118,6 +118,19 @@ async function queryBy<T extends EntityRecord>(
   return (res.items ?? []) as T[];
 }
 
+// Hard-delete by id. Used by deleteJob's full purge path. Like updateOne,
+// the SDK doesn't throw on per-record failure — we surface it.
+async function deleteByIds(entityId: string, rowIds: string[]): Promise<void> {
+  if (rowIds.length === 0) return;
+  const entities = await getEntities();
+  const res = await entities.deleteRecordsById(entityId, rowIds);
+  const fail = res.failureRecords?.[0];
+  if (fail) {
+    const detail = typeof fail === 'object' ? JSON.stringify(fail) : String(fail);
+    throw new Error(`Delete from ${entityId} failed: ${detail}`);
+  }
+}
+
 async function listAll<T extends EntityRecord>(entityId: string): Promise<T[]> {
   const entities = await getEntities();
   const res = await entities.getAllRecords(entityId);
@@ -126,6 +139,31 @@ async function listAll<T extends EntityRecord>(entityId: string): Promise<T[]> {
 
 function eq(fieldName: string, value: string | number): EntityQueryFilter {
   return { fieldName, operator: QueryFilterOperator.Equals, value: String(value) };
+}
+
+function inList(fieldName: string, values: string[]): EntityQueryFilter {
+  return { fieldName, operator: QueryFilterOperator.In, valueList: values };
+}
+
+const IN_FILTER_CHUNK_SIZE = 75;
+
+async function queryByInChunks<T extends EntityRecord>(
+  entityId: string,
+  fieldName: string,
+  values: string[],
+): Promise<T[]> {
+  const uniqueValues = [...new Set(values)].filter(Boolean);
+  if (uniqueValues.length === 0) return [];
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < uniqueValues.length; i += IN_FILTER_CHUNK_SIZE) {
+    chunks.push(uniqueValues.slice(i, i + IN_FILTER_CHUNK_SIZE));
+  }
+
+  const rows = await Promise.all(
+    chunks.map((chunk) => queryBy<T>(entityId, [inList(fieldName, chunk)])),
+  );
+  return rows.flat();
 }
 
 export function makeEntityRepo(ids: EntityIds) {
@@ -138,10 +176,11 @@ export function makeEntityRepo(ids: EntityIds) {
         return rows[0];
       },
       list: () => listAll<ProjectRecord>(ids.project),
-      // Server-side filter: archived projects (the soft-delete state set by
-      // deleteJob) are excluded at query time so the listJobs payload doesn't
-      // pull them down only to discard them client-side.
+      // Server-side filter: archived projects (legacy soft-delete state)
+      // are excluded at query time. New deletes are hard (see
+      // dataAdapter.deleteJob) but old archived rows may still exist.
       listActive: () => queryBy<ProjectRecord>(ids.project, [eq('status', 'active')]),
+      delete: (id: string) => deleteByIds(ids.project, [id]),
     },
     stages: {
       insert: (row: Omit<StageRecord, 'Id'>) => insertOne<StageRecord>(ids.stage, row),
@@ -152,7 +191,10 @@ export function makeEntityRepo(ids: EntityIds) {
       },
       forProject: (projectId: string) =>
         queryBy<StageRecord>(ids.stage, [eq('projectId', projectId)]),
+      forProjects: (projectIds: string[]) =>
+        queryByInChunks<StageRecord>(ids.stage, 'projectId', projectIds),
       list: () => listAll<StageRecord>(ids.stage),
+      deleteMany: (rowIds: string[]) => deleteByIds(ids.stage, rowIds),
     },
     artifacts: {
       insert: (row: Omit<ArtifactRecord, 'Id'>) => insertOne<ArtifactRecord>(ids.artifact, row),
@@ -160,17 +202,20 @@ export function makeEntityRepo(ids: EntityIds) {
         queryBy<ArtifactRecord>(ids.artifact, [eq('projectId', projectId)]),
       forStage: (stageId: string) =>
         queryBy<ArtifactRecord>(ids.artifact, [eq('stageId', stageId)]),
+      deleteMany: (rowIds: string[]) => deleteByIds(ids.artifact, rowIds),
     },
     approvals: {
       insert: (row: Omit<ApprovalRecord, 'Id'>) => insertOne<ApprovalRecord>(ids.approval, row),
       update: (patch: Partial<ApprovalRecord> & { Id: string }) => updateOne(ids.approval, patch),
       forStage: (stageId: string) =>
         queryBy<ApprovalRecord>(ids.approval, [eq('stageId', stageId)]),
+      deleteMany: (rowIds: string[]) => deleteByIds(ids.approval, rowIds),
     },
     llmRuns: {
       insert: (row: Omit<LLMRunRecord, 'Id'>) => insertOne<LLMRunRecord>(ids.llmRun, row),
       forStage: (stageId: string) =>
         queryBy<LLMRunRecord>(ids.llmRun, [eq('stageId', stageId)]),
+      deleteMany: (rowIds: string[]) => deleteByIds(ids.llmRun, rowIds),
     },
   };
 }
