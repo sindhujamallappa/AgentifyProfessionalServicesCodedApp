@@ -31,10 +31,13 @@ See `README.md` for the user-facing overview, env setup, and project layout.
 | Env / config loading | `src/config.ts` |
 | Stage runners | `src/stages/{add,asdd,testCases,codeGen}.ts` + `engine.ts` |
 | Stage prompts | `src/prompts/*.ts` |
-| UiPath SDK wrappers | `src/uipath/{client,entities,buckets,llmGateway}.ts` |
+| UiPath SDK wrappers | `src/uipath/{client,entities,buckets,llmGateway,jsonParsing}.ts` |
 | UI ↔ data API | `src/uipath/dataAdapter.ts` (re-exported via `src/ui/lib/api.ts`) |
 | Routes (lazy-loaded) | `src/ui/routes/{HomePage,JobsPage,JobDetailPage}.tsx` |
 | Reusable components | `src/ui/components/` |
+| Status / input-type labels | `src/ui/lib/statusLabels.ts` (`getStatusMeta`, `getInputTypeLabel`) — unify any new pill there, don't redefine inline |
+| Time formatting | `src/ui/lib/dateFormat.ts` (`formatRelativeTime`, `formatDuration`) |
+| LLM run telemetry pills | `src/ui/components/StageRunStats.tsx` (tokens · gen + tok/s · calls · wrapped); used in JobDetailPage Hero (inline copy), TestCaseEditor, StudioHandoffView |
 | Theme tokens | `src/ui/globals.css` + `src/ui/components/brand/theme.ts` |
 | Pipeline metadata | `src/ui/components/brand/lifecycle.ts` (single source of truth for stage labels/order) |
 
@@ -43,8 +46,10 @@ See `README.md` for the user-facing overview, env setup, and project layout.
 ### Data is in UiPath, not in the app
 
 - 5 Data Fabric Entities: `Project`, `Stage`, `Artifact`, `Approval`, `LLMRun`. IDs are GUIDs; they live in `.env`. `npm run provision:entities` creates them.
-- Job-level status is **derived** from child stages by `deriveJobStatus` in `dataAdapter.ts`. There is no `status` column on `Project`.
+- Job-level status is **derived** from child stages by `deriveJobStatus` in `dataAdapter.ts`. There is no separate `status` field exposed at the job level — the `Project` row's `status: 'active' | 'archived'` only marks soft-delete.
+- `deleteJob` is a soft delete: it flips `Project.status` to `'archived'`. `fetchJobsFresh` queries with `[status='active']` (server-side filter via `projects.listActive()`) so archived rows never come down on the wire. Stages of archived projects are also dropped during the projectId grouping. **Don't bring back the client-side filter** — it pulled archived rows down and discarded them.
 - Stage output > 10 KB goes to buckets (`MULTILINE_TEXT` caps at 10k chars). The row carries `outputBucketPath` + a `contentMd` preview; the full JSON + Markdown live at `/projects/{id}/stages/{kind}/output/`.
+- `StageOutput` carries `token_usage`, `generation_ms` (sum of `latencyMs` across LLMRun rows), and `run_count` (number of LLMRun rows). `StageDetail` carries `started_at` / `completed_at` for wrap-time calculations. `StageRunStats` reads all of these.
 
 ### Caching layer in `dataAdapter.ts`
 
@@ -52,6 +57,11 @@ See `README.md` for the user-facing overview, env setup, and project layout.
 - `getStage` is keyed on `(stageId, version, status)` — same reference returned on cache hit so React's `setState` becomes a no-op and downstream renderers (Streamdown / DocumentEditor) don't re-mount.
 - Mutations must invalidate: `invalidateJobsCache()`, `invalidateJobCache(id?)`, `invalidateStageCache(id?)`. See `saveStageOutput`, `approveStage`, `restartStage`, `deleteJob` for the pattern.
 - Polling loops pass `{ force: true }` to bypass TTL while still benefiting from in-flight dedupe.
+- `imageBlobUrlCache` is an LRU bounded at 200 entries; on eviction it calls `URL.revokeObjectURL` to release the underlying Blob. Use `imageBlobCacheTouch(path, url)` (not `Map.set` directly) when adding entries so the LRU stays consistent.
+
+### Optimistic approve
+
+`onApprove` in `JobDetailPage.tsx` does NOT await `approveStage` + `getJob` before moving the UI. It synchronously flips the current stage to `approved` in local `Job` state, jumps `activeStageId` to the next stage, and only *then* fires `approveStage` in the background. The polling subscription reconciles any drift on the next 4 s tick. On failure the optimistic `Job` is rolled back. **Don't reintroduce the awaited `getJob` after `approveStage`** — the visible multi-second pause was the original bug.
 
 ### Polling is the live feed
 
@@ -75,9 +85,17 @@ Fix in this repo:
 
 - `rewriteImageUrlsForRender(md)` in `src/uipath/dataAdapter.ts` rewrites `image://JOB/FILE` → `https://uipath-image.invalid/JOB/FILE` (sanitize-friendly) and promotes `[alt](image://…)` link syntax to `![alt](image://…)` image syntax. **Apply this at every Streamdown call site** (it's idempotent), not just inside async-resolve effects — Streamdown can render before the effect settles.
 - `imageBucketPath` in `src/uipath/buckets.ts` always emits `/projects/...` with the leading slash.
-- `JobImage` (`src/ui/components/JobImage.tsx`) is the `components.img` override on every Streamdown call. It decodes either `image://` or the marker host, hits the blob cache, falls back to `resolveJobImageUrl` for cache misses, and shows a small "Loading…" pill until the bucket fetch resolves.
+- `JobImage` (`src/ui/components/JobImage.tsx`) is the `components.img` override on every Streamdown call. It decodes either `image://` or the marker host, hits the blob cache, falls back to `resolveJobImageUrl` for cache misses, and shows a small "Loading…" pill until the bucket fetch resolves. Both regexes constrain the job-id segment to a UUID and the filename to `[A-Za-z0-9._-]+`, so an LLM can't smuggle cross-project lookups through markdown.
 
-If a screenshot doesn't render, check: (a) the markdown reaching Streamdown still has raw `image://` URLs (the rewrite isn't being called); (b) the bucket path you're requesting doesn't start with `/`; (c) the markdown uses `[alt](image://…)` link syntax that didn't get promoted.
+If a screenshot doesn't render, check: (a) the markdown reaching Streamdown still has raw `image://` URLs (the rewrite isn't being called); (b) the bucket path you're requesting doesn't start with `/`; (c) the markdown uses `[alt](image://…)` link syntax that didn't get promoted; (d) the filename or job-id contains characters outside the allowed set (the JobImage regex rejects it silently).
+
+### Bucket path sanitization
+
+`src/uipath/buckets.ts:assertSafeSegment` runs on every user/LLM-derived path segment going into a bucket key. It rejects segments containing `..`, `/`, `\`, or control characters; everything else (spaces, parens, ampersands, unicode) passes through so real-world filenames like `UiBank BRD.docx` work. **Don't tighten the rule to a strict alphabet** — that breaks legitimate uploads. **Don't loosen it either** — these are the actual escape vectors.
+
+### Code Gen does not call the LLM
+
+`src/stages/codeGen.ts` short-circuits the LLM path and writes a static "Studio Handoff" briefing (steps + Autopilot prompt) directly to the bucket. There are no `LLMRun` rows for code_gen stages — so `<StageRunStats>` correctly hides the `gen` / `tok/s` / `calls` pills on that page. The `wrapped` pill still shows because it's purely from `started_at` / `completed_at` on the row.
 
 ### Routes are lazy
 
@@ -104,3 +122,8 @@ Every page has the same shape: non-blocking banner with retry above the workspac
 - Don't change `getJob` / `getStage` to bypass the cache without thinking — polling loops rely on the cache to dedupe across components.
 - Don't store stage output (>10 KB) on the entity row. Buckets are the destination; the row points at them.
 - Don't try to make `image://` URLs work directly through Streamdown. The rewrite-to-marker-host approach is load-bearing.
+- Don't reintroduce a CSP `<meta http-equiv>` tag in `index.html` without testing against real bucket signed URLs. UiPath bucket reads land on `*.blob.core.windows.net`; the previous attempt's `connect-src` blocked them and broke "Loading content…" everywhere. Also `frame-ancestors` is silently ignored when delivered via meta. CSP belongs on the host's response headers.
+- Don't render LLM- or bucket-supplied HTML via `dangerouslySetInnerHTML`. The `content_html` field was removed from `StageOutput`; outputs are markdown + structured JSON only, rendered through Streamdown's sanitiser.
+- Don't await `getJob` synchronously inside `onApprove` (or any other mutation handler) before flipping local state. The polling subscription is the truth source; mutation handlers should update local state optimistically and let the next tick reconcile.
+- Don't bypass `assertSafeSegment` when composing bucket paths from LLM output. If you need a new path builder, route it through that helper.
+- Don't redefine status pills, input-type labels, or relative-time formatters inline in components. Use `src/ui/lib/{statusLabels,dateFormat}.ts`. Inline copies will drift (the previous "Uploaded" vs "Queued" mismatch was exactly this).

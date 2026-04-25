@@ -74,6 +74,12 @@ export interface StageOutput {
   content_json: Record<string, unknown>;
   content_md: string;
   token_usage?: { input_tokens: number; output_tokens: number; total_tokens: number } | null;
+  // Sum of `latencyMs` across all LLMRun records for this stage. Captures
+  // how long the model spent generating; for stages that make multiple
+  // calls (section-by-section), this is the cumulative wall time.
+  generation_ms?: number | null;
+  // Number of LLMRun records merged into the totals above.
+  run_count?: number;
   version: number;
   approved_at?: string | null;
 }
@@ -86,6 +92,8 @@ export interface StageDetail {
   status: UIStageStatus;
   error?: string | null;
   output?: StageOutput | null;
+  started_at?: string | null;
+  completed_at?: string | null;
 }
 
 export interface HealthInfo {
@@ -197,6 +205,8 @@ function toStageDetail(s: StageRecord, output: StageOutput | null): StageDetail 
     status: toUIStageStatus(s.status),
     error: (s as StageRecord & { errorDesc?: string }).errorDesc ?? null,
     output,
+    started_at: s.startedAt ?? null,
+    completed_at: s.completedAt ?? null,
   };
 }
 
@@ -382,10 +392,12 @@ async function buildStageOutput(stage: StageRecord): Promise<StageOutput | null>
 
   const runs = await getEntityRepo().llmRuns.forStage(stage.Id);
   let tokenUsage: StageOutput['token_usage'] = null;
+  let generationMs: number | null = null;
   if (runs.length > 0) {
     const input = runs.reduce((n, r: LLMRunRecord) => n + (r.inputTokens || 0), 0);
     const output = runs.reduce((n, r: LLMRunRecord) => n + (r.outputTokens || 0), 0);
     tokenUsage = { input_tokens: input, output_tokens: output, total_tokens: input + output };
+    generationMs = runs.reduce((n, r: LLMRunRecord) => n + (r.latencyMs || 0), 0);
   }
 
   return {
@@ -396,6 +408,8 @@ async function buildStageOutput(stage: StageRecord): Promise<StageOutput | null>
     version: s.version ?? 1,
     approved_at: s.approvedAt ?? null,
     token_usage: tokenUsage,
+    generation_ms: generationMs,
+    run_count: runs.length,
   };
 }
 

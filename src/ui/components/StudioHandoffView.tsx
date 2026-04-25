@@ -10,6 +10,7 @@ import {
 import { MermaidPre, MermaidCode } from "./MermaidCode";
 import { StudioLaunchModal, type Phase } from "./StudioLaunchModal";
 import { JobImage } from "./JobImage";
+import { StageRunStats } from "./StageRunStats";
 import "streamdown/styles.css";
 
 // Autopilot paste flow is much shorter than the Studio launch — the
@@ -399,6 +400,8 @@ export function StudioHandoffView({ stage }: Props) {
           )}
         </div>
       )}
+
+      <StageRunStats stage={stage} className="px-5 pt-3" />
 
       {/* Static markdown body */}
       <div

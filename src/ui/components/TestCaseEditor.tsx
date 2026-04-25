@@ -13,6 +13,7 @@ import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { SectionEditor } from "./SectionEditor";
 import { IssueBadge } from "./IssueBadge";
 import { JobImage } from "./JobImage";
+import { StageRunStats } from "./StageRunStats";
 
 const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
 
@@ -412,7 +413,7 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
   return (
     <div className="card p-6">
       {/* Header row */}
-      <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
+      <div className="flex items-center justify-between mb-2 gap-3 flex-wrap">
         <div className="flex items-center gap-3 flex-wrap">
           <h3 className="text-sm font-semibold uppercase tracking-wider text-uipath-muted">
             Test Cases & UAT Plan
@@ -441,6 +442,8 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
           </div>
         </div>
       </div>
+
+      <StageRunStats stage={stage} className="mb-4" />
 
       {error && (
         <div className="mb-3 rounded-md border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">

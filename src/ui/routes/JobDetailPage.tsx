@@ -26,6 +26,7 @@ import { pingStageLive } from "@/lib/stageLiveness";
 import { StudioHandoffView } from "@/components/StudioHandoffView";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { getInputTypeLabel } from "@/lib/statusLabels";
+import { formatDuration } from "@/lib/dateFormat";
 
 // Lazy-load the heavy review/edit surfaces so the JobDetail chunk stays
 // small. None of these are needed for the streaming-while-running view
@@ -207,23 +208,33 @@ export default function JobDetailPage() {
   );
 
   const onApprove = async () => {
-    if (!stage) return;
+    if (!stage || !job) return;
+    // Optimistic update: flip the current stage to approved and jump to the
+    // next stage's canvas immediately. Previously we awaited approveStage +
+    // getJob serially before moving the UI, which produced a visible
+    // multi-second pause. The polling subscription reconciles any drift
+    // a tick later.
+    const approvedId = stage.id;
+    const completedAt = new Date().toISOString();
+    const optimisticStages = job.stages.map((s) =>
+      s.id === approvedId
+        ? { ...s, status: "approved" as const, completed_at: completedAt }
+        : s,
+    );
+    const nextStage =
+      optimisticStages.find((s) => s.status !== "approved") ??
+      optimisticStages[optimisticStages.length - 1];
+    const previousJob = job;
+    setJob({ ...job, stages: optimisticStages });
+    if (nextStage) setActiveStageId(nextStage.id);
+    setError(null);
     setApproving(true);
     try {
-      await approveStage(stage.id);
-      // Pull the fresh job (ADD is now approved, ASDD has been kicked
-      // off and is `running`) and advance the active stage so the user
-      // sees the next stage's canvas — not the read-only view of the
-      // stage they just approved.
-      const fresh = await getJob(jobId, { force: true });
-      setJob(fresh);
-      setError(null);
-      const nextStage =
-        fresh.stages.find((s) => s.status !== "approved") ??
-        fresh.stages[fresh.stages.length - 1];
-      if (nextStage) setActiveStageId(nextStage.id);
+      await approveStage(approvedId);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      // Roll back the optimistic state so the user can retry.
+      setJob(previousJob);
     } finally {
       setApproving(false);
     }
@@ -939,6 +950,60 @@ function Hero({
                   <span className="text-white/80">{stage.output.token_usage.total_tokens.toLocaleString()}</span>
                 </span>
               )}
+              {stage?.output?.generation_ms != null && stage.output.generation_ms > 0 && (
+                <span
+                  className="flex items-center gap-1 tabular-nums"
+                  title={
+                    stage.output.run_count && stage.output.run_count > 1
+                      ? `LLM generation time across ${stage.output.run_count} calls`
+                      : "LLM generation time"
+                  }
+                >
+                  <SparkIcon />
+                  <span className="text-white/40">gen</span>
+                  <span className="text-white/80">{formatDuration(stage.output.generation_ms)}</span>
+                  {stage.output.token_usage && stage.output.generation_ms > 0 && (
+                    <>
+                      <span className="text-white/30">·</span>
+                      <span className="text-white/40">
+                        {Math.round(
+                          stage.output.token_usage.output_tokens /
+                            (stage.output.generation_ms / 1000),
+                        )}
+                        <span className="ml-0.5 text-white/30">tok/s</span>
+                      </span>
+                    </>
+                  )}
+                  {stage.output.run_count != null && stage.output.run_count > 1 && (
+                    <>
+                      <span className="text-white/30">·</span>
+                      <span className="text-white/80">{stage.output.run_count}</span>
+                      <span className="text-white/40">calls</span>
+                    </>
+                  )}
+                </span>
+              )}
+              {(() => {
+                if (!stage) return null;
+                if (stage.status !== "approved") return null;
+                const row = job.stages.find((s) => s.id === stage.id);
+                if (!row?.started_at || !row.completed_at) return null;
+                const startMs = new Date(row.started_at).getTime();
+                const endMs = new Date(row.completed_at).getTime();
+                if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+                const wrapMs = endMs - startMs;
+                if (wrapMs <= 0) return null;
+                return (
+                  <span
+                    className="flex items-center gap-1 tabular-nums"
+                    title="Wall time from when this stage started to when it was approved"
+                  >
+                    <CheckIcon />
+                    <span className="text-white/40">wrapped</span>
+                    <span className="text-white/80">{formatDuration(wrapMs)}</span>
+                  </span>
+                );
+              })()}
               <span className="font-mono text-white/40">{job.id.slice(0, 8)}</span>
             </div>
           </div>
@@ -1410,6 +1475,42 @@ function TokenIcon() {
       <path d="M12 2L2 7l10 5 10-5-10-5z" />
       <path d="M2 17l10 5 10-5" />
       <path d="M2 12l10 5 10-5" />
+    </svg>
+  );
+}
+
+function SparkIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z" />
+    </svg>
+  );
+}
+
+function CheckIcon() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M20 6L9 17l-5-5" />
     </svg>
   );
 }
