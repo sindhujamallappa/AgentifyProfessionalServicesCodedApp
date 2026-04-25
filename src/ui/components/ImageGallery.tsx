@@ -4,19 +4,47 @@ import { jobImageUrl, listJobImages, resolveJobImageUrl } from "@/lib/api";
 
 type ImageEntry = { name: string; src: string };
 
+const IMAGE_FETCH_CONCURRENCY = 4;
+
+// Resolve `names` through `worker` with at most `limit` requests in flight at
+// once. The browser will queue beyond ~6 per-host anyway, so capping here
+// keeps render-time predictable and prevents one slow image from starving the
+// rest of the page's network.
+async function mapWithLimit<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results: PromiseSettledResult<R>[] = new Array(items.length);
+  let cursor = 0;
+  async function pump() {
+    while (cursor < items.length) {
+      const i = cursor++;
+      try {
+        results[i] = { status: "fulfilled", value: await worker(items[i]) };
+      } catch (reason) {
+        results[i] = { status: "rejected", reason };
+      }
+    }
+  }
+  const runners = Array.from({ length: Math.min(limit, items.length) }, () => pump());
+  await Promise.all(runners);
+  return results;
+}
+
 export function ImageGallery({ jobId }: { jobId: string }) {
   const [images, setImages] = useState<ImageEntry[] | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     listJobImages(jobId)
       .then(async (names) => {
-        const settled = await Promise.allSettled(
-          names.map(async (name) => ({
-            name,
-            src: await resolveJobImageUrl(jobId, name),
-          })),
-        );
+        const settled = await mapWithLimit(names, IMAGE_FETCH_CONCURRENCY, async (name) => ({
+          name,
+          src: await resolveJobImageUrl(jobId, name),
+        }));
+        if (cancelled) return;
         setImages(
           settled
             .filter(
@@ -26,7 +54,12 @@ export function ImageGallery({ jobId }: { jobId: string }) {
             .map((r) => r.value),
         );
       })
-      .catch(() => setImages([]));
+      .catch(() => {
+        if (!cancelled) setImages([]);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [jobId]);
 
   if (images === null) return null;

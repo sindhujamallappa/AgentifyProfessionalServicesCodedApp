@@ -5,39 +5,10 @@ import { deleteJob, listJobs, type Job, type StageSummary } from "@/lib/api";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { KanbanBoard } from "@/components/KanbanBoard";
 import { InputTypeIcon } from "@/components/InputTypeIcon";
+import { getStatusMeta, getInputTypeLabel } from "@/lib/statusLabels";
+import { formatRelativeTime } from "@/lib/dateFormat";
 
 type Filter = "all" | Job["status"];
-
-const statusMeta: Record<
-  Job["status"],
-  { label: string; chip: string; dot: string }
-> = {
-  uploaded: {
-    label: "Uploaded",
-    chip: "bg-uipath-line text-uipath-muted",
-    dot: "bg-uipath-muted",
-  },
-  running: {
-    label: "Running",
-    chip: "bg-uipath-orangeSoft text-uipath-orangeDark",
-    dot: "bg-uipath-orange",
-  },
-  awaiting_review: {
-    label: "Awaiting Review",
-    chip: "bg-uipath-orangeSoft text-uipath-orangeDark",
-    dot: "bg-uipath-orange",
-  },
-  approved: {
-    label: "Approved",
-    chip: "bg-uipath-success/10 text-uipath-success",
-    dot: "bg-uipath-success",
-  },
-  failed: {
-    label: "Failed",
-    chip: "bg-uipath-danger/10 text-uipath-danger",
-    dot: "bg-uipath-danger",
-  },
-};
 
 export default function JobsPage() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
@@ -444,7 +415,7 @@ function JobListRow({
   selected: boolean;
   onSelect: () => void;
 }) {
-  const meta = statusMeta[job.status];
+  const meta = getStatusMeta(job.status);
   const title = job.project_name || job.source_filename || job.source_url || "(no source)";
   const progress = useMemo(() => {
     const total = job.stages.length || 1;
@@ -496,7 +467,7 @@ function JobListRow({
           >
             {meta.label}
           </span>
-          <span>{relativeTime(job.created_at)}</span>
+          <span>{formatRelativeTime(job.created_at)}</span>
         </div>
         {/* Progress bar */}
         <div className="mt-2 h-1 rounded-full bg-uipath-line overflow-hidden">
@@ -588,7 +559,7 @@ function JobDetailPane({
     );
   }
 
-  const meta = statusMeta[job.status];
+  const meta = getStatusMeta(job.status);
   const title = job.project_name || job.source_filename || job.source_url || "(no source)";
 
   return (
@@ -604,7 +575,7 @@ function JobDetailPane({
             <div className="flex items-center gap-2">
               <InputTypeIcon type={job.input_type} />
               <span className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
-                {labelForInput(job.input_type)}
+                {getInputTypeLabel(job.input_type)}
               </span>
               <span
                 className={`ml-1 inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${meta.chip}`}
@@ -619,8 +590,8 @@ function JobDetailPane({
               {title}
             </div>
             <div className="mt-1 text-[11px] text-uipath-muted">
-              Created {relativeTime(job.created_at)} · Updated{" "}
-              {relativeTime(job.updated_at)} ·{" "}
+              Created {formatRelativeTime(job.created_at)} · Updated{" "}
+              {formatRelativeTime(job.updated_at)} ·{" "}
               <span className="font-mono">{job.id.slice(0, 12)}</span>
             </div>
           </div>
@@ -689,12 +660,12 @@ function JobDetailPane({
       {/* Footer — metadata grid */}
       <div className="px-6 py-4">
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Meta label="Input type" value={labelForInput(job.input_type)} />
+          <Meta label="Input type" value={getInputTypeLabel(job.input_type)} />
           <Meta label="Status" value={meta.label} />
           <Meta label="Stages" value={String(job.stages.length)} />
           <Meta
             label="Last update"
-            value={relativeTime(job.updated_at)}
+            value={formatRelativeTime(job.updated_at)}
           />
         </div>
       </div>
@@ -826,7 +797,7 @@ function StatCard({
 // ---------- Job card ------------------------------------------------------
 
 function JobCard({ job }: { job: Job }) {
-  const meta = statusMeta[job.status];
+  const meta = getStatusMeta(job.status);
   const title = job.project_name || job.source_filename || job.source_url || "(no source)";
   return (
     <Link
@@ -845,7 +816,7 @@ function JobCard({ job }: { job: Job }) {
           <div className="flex items-center gap-2">
             <InputTypeIcon type={job.input_type} />
             <span className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
-              {labelForInput(job.input_type)}
+              {getInputTypeLabel(job.input_type)}
             </span>
           </div>
           <div
@@ -855,7 +826,7 @@ function JobCard({ job }: { job: Job }) {
             {title}
           </div>
           <div className="mt-0.5 text-[11px] text-uipath-muted">
-            {relativeTime(job.created_at)}
+            {formatRelativeTime(job.created_at)}
             <span className="mx-1.5">·</span>
             <span className="font-mono">{job.id.slice(0, 8)}</span>
           </div>
@@ -913,36 +884,6 @@ function MiniPipeline({ stages }: { stages: StageSummary[] }) {
       })}
     </div>
   );
-}
-
-// ---------- Helpers -------------------------------------------------------
-
-function labelForInput(t: Job["input_type"]) {
-  switch (t) {
-    case "pdd_doc":
-      return "BRD/SOP Document";
-    case "video":
-      return "Video Recording";
-    case "transcript":
-      return "Transcript";
-    case "meeting_url":
-      return "Meeting URL";
-  }
-}
-
-
-function relativeTime(iso: string): string {
-  const d = new Date(iso);
-  const diffMs = Date.now() - d.getTime();
-  const sec = Math.max(1, Math.floor(diffMs / 1000));
-  if (sec < 60) return `${sec}s ago`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
-  const day = Math.floor(hr / 24);
-  if (day < 7) return `${day}d ago`;
-  return d.toLocaleDateString();
 }
 
 // ---------- Loading skeleton ----------------------------------------------

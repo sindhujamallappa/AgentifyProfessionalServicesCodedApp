@@ -5,6 +5,11 @@ import { uploadFile } from "@/lib/api";
 
 type TabKey = "pdd_doc" | "video" | "transcript";
 
+// Reject anything an attacker could use to exhaust storage / DoS the
+// downstream extractor. The cap is generous for real BRDs/transcripts but
+// stops the obvious 1GB-blob abuse since the file goes straight to a bucket.
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+
 const TABS: { key: TabKey; label: string; hint: string; accept?: string }[] = [
   {
     key: "pdd_doc",
@@ -48,6 +53,11 @@ export function UploadForm() {
     }
     if (!file) {
       setError("Choose a file first");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      const mb = Math.round(file.size / (1024 * 1024));
+      setError(`File is ${mb} MB — uploads are capped at 100 MB.`);
       return;
     }
     setSubmitting(true);

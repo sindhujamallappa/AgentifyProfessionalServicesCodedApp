@@ -9,7 +9,3 @@ export function registerStage(def: StageDefinition): void {
 export function getStageDefinition(kind: StageKind): StageDefinition | undefined {
   return registry.get(kind);
 }
-
-export function listStageDefinitions(): StageDefinition[] {
-  return Array.from(registry.values());
-}

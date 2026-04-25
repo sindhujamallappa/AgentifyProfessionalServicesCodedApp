@@ -25,6 +25,7 @@ import { subscribeJobEvents } from "@/lib/sse";
 import { pingStageLive } from "@/lib/stageLiveness";
 import { StudioHandoffView } from "@/components/StudioHandoffView";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
+import { getInputTypeLabel } from "@/lib/statusLabels";
 
 // Lazy-load the heavy review/edit surfaces so the JobDetail chunk stays
 // small. None of these are needed for the streaming-while-running view
@@ -80,6 +81,16 @@ export default function JobDetailPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  // Fail fast if the route param is missing — every fetch downstream would
+  // otherwise return "job not found" and confuse the user.
+  if (!params.id) {
+    return (
+      <div className="w-full px-6 py-12 text-sm text-uipath-danger">
+        Missing job id in URL.
+      </div>
+    );
+  }
+
   // UploadForm passes the just-created Job via router state so we can
   // paint the hero + stage rail without waiting for the first poll tick.
   // Gated on fromUpload so a browser-forward with stale history is ignored.
@@ -102,7 +113,9 @@ export default function JobDetailPage() {
   const lastPingedAt = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
-    fetchHealth().then(setHealth).catch(() => {});
+    fetchHealth()
+      .then(setHealth)
+      .catch((err) => console.debug("[JobDetailPage] fetchHealth failed:", err));
   }, []);
 
   // Detect orphaned `running` stages: a stage whose row says "running" but
@@ -152,7 +165,9 @@ export default function JobDetailPage() {
     }
     // Fire-and-forget; effect cleanup unnecessary (the ping helper closes
     // its own BroadcastChannel after timeout).
-    void Promise.all(pings);
+    void Promise.all(pings).catch((err) =>
+      console.warn("[JobDetailPage] orphan ping failed:", err),
+    );
   }, [job, orphanStages]);
 
   // Manual refresh used by mutation handlers and the error-banner Retry
@@ -317,11 +332,17 @@ export default function JobDetailPage() {
     return unsub;
   }, [jobId]);
 
-  // Fetch the active stage's detail whenever the active stage changes
-  // (user click) OR the job's stages array updates (poll tick). The
-  // (stageId, version)-keyed cache in dataAdapter means re-fetches with
-  // unchanged content return the same StageDetail reference — setStage
-  // becomes a no-op and downstream renderers don't re-mount.
+  // Refetch trigger: a primitive string of the active row's status +
+  // completion timestamp. Depending on `job?.stages` directly re-ran the
+  // effect every poll tick (new array ref each time) even when nothing
+  // about the active stage had changed; this collapses it to a single
+  // primitive so the effect only fires when state that actually matters
+  // for the StageDetail flips.
+  const activeRow = job?.stages.find((s) => s.id === activeStageId);
+  const activeRowVersion = activeRow
+    ? `${activeRow.status}:${activeRow.completed_at ?? ""}`
+    : "";
+
   useEffect(() => {
     if (!activeStageId) return;
     let cancelled = false;
@@ -335,7 +356,7 @@ export default function JobDetailPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeStageId, job?.stages]);
+  }, [activeStageId, activeRowVersion]);
 
   // "What is the agent doing right now" — drives Hero's status line and
   // the running-canvas loader subtitle. Derived from the stage's status
@@ -398,10 +419,6 @@ export default function JobDetailPage() {
 
   return (
     <div className="relative min-h-screen">
-      {/* ============================================================
-          Mission Control Hero — dark navy banner with stage status,
-          agent identity, elapsed time, and horizontal progress.
-         ============================================================ */}
       <Hero
         job={job}
         stage={stage}
@@ -424,18 +441,9 @@ export default function JobDetailPage() {
         health={health}
       />
 
-      {/* ============================================================
-          Body — full-width canvas + right peek drawer.
-            canvas = live preview / completed draft / studio handoff
-            drawer = collapsible "Live Activity" rail (events + pipeline)
-          On laptops the drawer is closed by default so the canvas gets
-          the full viewport width. On ≥ 1600 px it auto-opens (user's
-          explicit toggle wins, persisted to localStorage).
-         ============================================================ */}
       <div className="w-full px-6 py-6">
-        {/* Non-blocking error banner — appears whenever a polling fetch
-            fails after the page has already loaded. Workspace stays usable;
-            polling continues to retry on backoff. */}
+        {/* Non-blocking error banner — workspace stays usable while polling
+            retries on backoff. */}
         {error && (
           <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
             <div className="flex min-w-0 items-center gap-2">
@@ -883,7 +891,7 @@ function Hero({
           {/* Project name + details */}
           <div className="min-w-0 flex-1">
             <div className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/50">
-              {labelForInput(job.input_type)}
+              {getInputTypeLabel(job.input_type)}
             </div>
             <div
               className="mt-1 truncate text-2xl font-bold leading-tight"
@@ -1313,76 +1321,6 @@ function StagePlaceholderCard({ stage }: { stage: StageDetail | null }) {
       </div>
     </section>
   );
-}
-
-function labelForInput(t: Job["input_type"]) {
-  switch (t) {
-    case "pdd_doc":
-      return "BRD/SOP Document";
-    case "video":
-      return "Video Recording";
-    case "transcript":
-      return "Transcript";
-    case "meeting_url":
-      return "Meeting URL";
-  }
-}
-
-function statusMeta(status: string): {
-  label: string;
-  chip: string;
-  dot: string;
-} {
-  switch (status) {
-    case "uploaded":
-      return {
-        label: "Queued",
-        chip: "bg-uipath-line text-uipath-muted",
-        dot: "bg-uipath-muted",
-      };
-    case "running":
-      return {
-        label: "Running",
-        chip: "bg-uipath-orangeSoft text-uipath-orangeDark",
-        dot: "bg-uipath-orange",
-      };
-    case "awaiting_review":
-      return {
-        label: "Review",
-        chip: "bg-uipath-orangeSoft text-uipath-orangeDark",
-        dot: "bg-uipath-orange",
-      };
-    case "approved":
-      return {
-        label: "Approved",
-        chip: "bg-uipath-success/10 text-uipath-success",
-        dot: "bg-uipath-success",
-      };
-    case "failed":
-      return {
-        label: "Failed",
-        chip: "bg-uipath-danger/10 text-uipath-danger",
-        dot: "bg-uipath-danger",
-      };
-    case "pending":
-      return {
-        label: "Pending",
-        chip: "bg-uipath-line text-uipath-muted",
-        dot: "bg-uipath-line",
-      };
-    case "soon":
-      return {
-        label: "Soon",
-        chip: "bg-uipath-line/60 text-uipath-muted",
-        dot: "bg-uipath-line/60",
-      };
-    default:
-      return {
-        label: status,
-        chip: "bg-uipath-line text-uipath-muted",
-        dot: "bg-uipath-muted",
-      };
-  }
 }
 
 function formatElapsed(ms: number): string {

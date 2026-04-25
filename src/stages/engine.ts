@@ -137,7 +137,11 @@ async function runStageInner(stageId: string): Promise<void> {
           { bucketId: cfg.bucketId, folderId: cfg.folderId },
           s.outputBucketPath!,
         );
-        const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+        const parsedRaw: unknown = JSON.parse(rawJson);
+        if (parsedRaw === null || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+          throw new Error(`expected object, got ${Array.isArray(parsedRaw) ? 'array' : typeof parsedRaw}`);
+        }
+        const parsed = parsedRaw as Record<string, unknown>;
         // Only surface the flat `{string: string}` shape to downstream
         // handlers; nested shapes (test_cases) come through unmodified via
         // the explicit type assertion at the consumer side.

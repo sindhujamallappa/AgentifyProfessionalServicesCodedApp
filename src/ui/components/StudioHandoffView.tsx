@@ -56,7 +56,6 @@ type StudioResult = {
 
 export function StudioHandoffView({ stage }: Props) {
   const md = String(stage.output?.content_md ?? "").trim();
-  const html = String(stage.output?.content_html ?? "").trim();
   const cj = (stage.output?.content_json ?? {}) as Record<string, unknown>;
   const processName = String(cj.process_name ?? "UiPathProject");
 
@@ -407,9 +406,7 @@ export function StudioHandoffView({ stage }: Props) {
         className="px-5 py-5 text-sm leading-relaxed text-uipath-slate prose prose-sm max-w-none"
         data-color-mode="light"
       >
-        {html ? (
-          <div dangerouslySetInnerHTML={{ __html: html }} />
-        ) : md ? (
+        {md ? (
           <Streamdown
             components={{
               img: JobImage as any,

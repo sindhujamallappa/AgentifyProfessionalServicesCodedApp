@@ -4,6 +4,8 @@ import { Link } from "react-router-dom";
 import type { Job, StageSummary } from "@/lib/api";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { InputTypeIcon } from "@/components/InputTypeIcon";
+import { getInputTypeLabel } from "@/lib/statusLabels";
+import { formatRelativeTime, formatDuration } from "@/lib/dateFormat";
 
 // =======================================================================
 //  Kanban board view for the jobs list. Columns are the 4 lifecycle
@@ -314,7 +316,7 @@ function KanbanCard({
               {title}
             </div>
             <div className="text-[10px] text-uipath-muted truncate mt-0.5">
-              {subtitle} · {formatRelative(job.updated_at)}
+              {subtitle} · {formatRelativeTime(job.updated_at)}
             </div>
           </div>
         </div>
@@ -543,13 +545,13 @@ function HoverDetail({
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-uipath-muted">
           <span>#{job.id.slice(0, 8)}</span>
           <span>·</span>
-          <span>{INPUT_TYPE_LABEL[job.input_type] ?? job.input_type}</span>
+          <span>{getInputTypeLabel(job.input_type)}</span>
           <span>·</span>
-          <span>Created {formatRelative(job.created_at)}</span>
+          <span>Created {formatRelativeTime(job.created_at)}</span>
           {job.updated_at !== job.created_at && (
             <>
               <span>·</span>
-              <span>Updated {formatRelative(job.updated_at)}</span>
+              <span>Updated {formatRelativeTime(job.updated_at)}</span>
             </>
           )}
         </div>
@@ -587,13 +589,6 @@ function HoverDetail({
   );
 }
 
-const INPUT_TYPE_LABEL: Record<string, string> = {
-  pdd_doc: "BRD document",
-  video: "Video recording",
-  transcript: "Transcript",
-  meeting_url: "Meeting URL",
-};
-
 // Colour the per-stage timing text to carry a hint of status without
 // re-drawing the pill the card already shows.
 const STAGE_DETAIL_TONE: Record<StageStatus, string> = {
@@ -630,35 +625,13 @@ function shortLabel(kind: string): string {
   return kind;
 }
 
-function formatRelative(iso: string): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "—";
-  const delta = Date.now() - then;
-  if (delta < 60_000) return "just now";
-  const min = Math.round(delta / 60_000);
-  if (min < 60) return `${min} min${min === 1 ? "" : "s"} ago`;
-  const hr = Math.round(min / 60);
-  if (hr < 24) return `${hr} h ago`;
-  const day = Math.round(hr / 24);
-  if (day < 30) return `${day} d ago`;
-  return new Date(iso).toLocaleDateString();
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1000) return "<1s";
-  const s = Math.round(ms / 1000);
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const rest = s % 60;
-  return rest === 0 ? `${m}m` : `${m}m ${rest}s`;
-}
-
 function stageDetailLabel(stage: StageSummary | undefined, status: StageStatus): string {
   if (!stage) return "Pending";
   if (status === "running") {
     if (!stage.started_at) return "Running";
-    const elapsed = Date.now() - new Date(stage.started_at).getTime();
-    return `Running · ${formatDuration(elapsed)}`;
+    const startedMs = new Date(stage.started_at).getTime();
+    if (!Number.isFinite(startedMs)) return "Running";
+    return `Running · ${formatDuration(Date.now() - startedMs)}`;
   }
   if (status === "approved") {
     if (stage.completed_at)

@@ -73,7 +73,6 @@ export interface StageOutput {
   stage_id: string;
   content_json: Record<string, unknown>;
   content_md: string;
-  content_html?: string;
   token_usage?: { input_tokens: number; output_tokens: number; total_tokens: number } | null;
   version: number;
   approved_at?: string | null;
@@ -243,22 +242,23 @@ export function invalidateJobsCache(): void {
 
 async function fetchJobsFresh(): Promise<Job[]> {
   const repo = getEntityRepo();
-  // Two parallel calls instead of 1 + N: fetch all projects and all stages
-  // once, then group stages by projectId client-side. Avoids the N+1 where
-  // we previously issued one stages.forProject() query per project.
+  // Server-side `status='active'` filter on projects means archived rows
+  // never arrive on the wire. Stages still come down for the whole entity
+  // (the SDK lacks an `IN` operator for the projectId list), but archived
+  // projects' stages drop naturally during the projectId grouping below.
   const [projects, allStages] = await Promise.all([
-    repo.projects.list(),
+    repo.projects.listActive(),
     repo.stages.list(),
   ]);
+  const activeIds = new Set(projects.map((p) => p.Id));
   const stagesByProject = new Map<string, StageRecord[]>();
   for (const s of allStages) {
+    if (!activeIds.has(s.projectId)) continue;
     const list = stagesByProject.get(s.projectId);
     if (list) list.push(s);
     else stagesByProject.set(s.projectId, [s]);
   }
-  const jobs = projects
-    .filter((p) => p.status !== 'archived')
-    .map((p) => toJob(p, stagesByProject.get(p.Id) ?? []));
+  const jobs = projects.map((p) => toJob(p, stagesByProject.get(p.Id) ?? []));
   jobs.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
   return jobs;
 }
@@ -817,16 +817,37 @@ export function jobImageUrl(jobId: string, filename: string): string {
   return `image://${jobId}/${filename}`;
 }
 
-// Cache of bucket path → blob: object URL to avoid re-fetching within a session.
+// LRU cache of bucket path → blob: object URL to avoid re-fetching within a
+// session. Bounded so a long-running session with many jobs doesn't pin
+// hundreds of MB of decoded images in memory; on eviction we revoke the
+// object URL to release the underlying Blob.
+const IMAGE_BLOB_CACHE_MAX = 200;
 const imageBlobUrlCache = new Map<string, string>();
+
+function imageBlobCacheTouch(path: string, url: string): void {
+  // Map iteration order is insertion order; re-set to move to "most recent".
+  if (imageBlobUrlCache.has(path)) imageBlobUrlCache.delete(path);
+  imageBlobUrlCache.set(path, url);
+  while (imageBlobUrlCache.size > IMAGE_BLOB_CACHE_MAX) {
+    const oldest = imageBlobUrlCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    const evicted = imageBlobUrlCache.get(oldest);
+    imageBlobUrlCache.delete(oldest);
+    if (evicted) URL.revokeObjectURL(evicted);
+  }
+}
 
 // Fetches an image via the SDK (handles auth) and returns a blob: URL the browser
 // can use directly in <img> tags without CORS or auth-header issues.
 async function getImageBlobUrl(ctx: BucketContext, path: string): Promise<string> {
-  if (imageBlobUrlCache.has(path)) return imageBlobUrlCache.get(path)!;
+  const existing = imageBlobUrlCache.get(path);
+  if (existing) {
+    imageBlobCacheTouch(path, existing);
+    return existing;
+  }
   const blob = await downloadArtifact(ctx, path);
   const url = URL.createObjectURL(blob);
-  imageBlobUrlCache.set(path, url);
+  imageBlobCacheTouch(path, url);
   return url;
 }
 

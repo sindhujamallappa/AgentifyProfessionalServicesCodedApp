@@ -3,57 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { type Job } from "@/lib/api";
 import { getStageLabel } from "@/components/brand/lifecycle";
-
-const statusMeta: Record<
-  Job["status"],
-  { label: string; chip: string; dot: string }
-> = {
-  uploaded: {
-    label: "Queued",
-    chip: "bg-uipath-line text-uipath-muted",
-    dot: "bg-uipath-muted",
-  },
-  running: {
-    label: "Running",
-    chip: "bg-uipath-orangeSoft text-uipath-orangeDark",
-    dot: "bg-uipath-orange",
-  },
-  awaiting_review: {
-    label: "Review",
-    chip: "bg-uipath-orangeSoft text-uipath-orangeDark",
-    dot: "bg-uipath-orange",
-  },
-  approved: {
-    label: "Approved",
-    chip: "bg-uipath-success/10 text-uipath-success",
-    dot: "bg-uipath-success",
-  },
-  failed: {
-    label: "Failed",
-    chip: "bg-uipath-danger/10 text-uipath-danger",
-    dot: "bg-uipath-danger",
-  },
-};
-
-const inputTypeLabels: Record<Job["input_type"], string> = {
-  pdd_doc: "BRD/SOP Document",
-  video: "Video Recording",
-  transcript: "Transcript",
-  meeting_url: "Meeting URL",
-};
-
-function relativeTime(iso: string, now: number): string {
-  const then = new Date(iso).getTime();
-  const diff = now - then;
-  const s = Math.floor(diff / 1000);
-  if (s < 60) return `${s}s ago`;
-  const m = Math.floor(s / 60);
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  const d = Math.floor(h / 24);
-  return `${d}d ago`;
-}
+import { getStatusMeta, getInputTypeLabel } from "@/lib/statusLabels";
+import { formatRelativeTime } from "@/lib/dateFormat";
 
 export function RecentJobsStrip({ jobs: allJobs }: { jobs: Job[] | null }) {
   const jobs = useMemo(
@@ -94,7 +45,7 @@ export function RecentJobsStrip({ jobs: allJobs }: { jobs: Job[] | null }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {jobs.map((j) => {
-        const meta = statusMeta[j.status];
+        const meta = getStatusMeta(j.status);
         const title = j.project_name || j.source_filename || j.source_url || "(no source)";
         const currentStage =
           j.stages.find((s) => s.status !== "approved") ??
@@ -116,7 +67,7 @@ export function RecentJobsStrip({ jobs: allJobs }: { jobs: Job[] | null }) {
                 {meta.label}
               </span>
               <span className="text-[10px] text-uipath-muted">
-                {relativeTime(j.created_at, now)}
+                {formatRelativeTime(j.created_at, now)}
               </span>
             </div>
             <div className="truncate text-sm font-medium text-uipath-ink group-hover:text-uipath-orange">
@@ -124,7 +75,7 @@ export function RecentJobsStrip({ jobs: allJobs }: { jobs: Job[] | null }) {
             </div>
             <div className="mt-0.5 flex items-center justify-between gap-2">
               <span className="text-[10px] uppercase tracking-wider text-uipath-muted">
-                {inputTypeLabels[j.input_type] ?? j.input_type}
+                {getInputTypeLabel(j.input_type)}
               </span>
               {stageLabel && (
                 <span className="text-[10px] font-medium text-uipath-orange truncate">

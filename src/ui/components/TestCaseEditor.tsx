@@ -33,9 +33,13 @@ function useResolvedMarkdown(raw: string): string {
       setResolved(raw);
       return;
     }
-    resolveImageUrlsInMarkdownAsync(raw).then((r) => {
-      if (!cancelled) setResolved(r);
-    });
+    resolveImageUrlsInMarkdownAsync(raw)
+      .then((r) => {
+        if (!cancelled) setResolved(r);
+      })
+      .catch((err) => {
+        console.error("[TestCaseEditor] image resolve failed:", err);
+      });
     return () => {
       cancelled = true;
     };

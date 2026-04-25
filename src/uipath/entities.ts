@@ -138,6 +138,10 @@ export function makeEntityRepo(ids: EntityIds) {
         return rows[0];
       },
       list: () => listAll<ProjectRecord>(ids.project),
+      // Server-side filter: archived projects (the soft-delete state set by
+      // deleteJob) are excluded at query time so the listJobs payload doesn't
+      // pull them down only to discard them client-side.
+      listActive: () => queryBy<ProjectRecord>(ids.project, [eq('status', 'active')]),
     },
     stages: {
       insert: (row: Omit<StageRecord, 'Id'>) => insertOne<StageRecord>(ids.stage, row),

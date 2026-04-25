@@ -22,15 +22,39 @@ async function getBuckets(): Promise<Buckets> {
   return bucketsPromise;
 }
 
+// Path segments arriving here can be LLM- or user-derived (artifact filenames,
+// project IDs from URL params). We only block what would actually escape the
+// intended bucket prefix — path separators, traversal, and control chars.
+// Real filenames legitimately contain spaces, parens, ampersands, etc., so
+// don't reject those.
+function assertSafeSegment(segment: string, kind: string): void {
+  if (!segment) throw new Error(`Empty ${kind} path segment`);
+  if (
+    segment.includes('..') ||
+    segment.includes('/') ||
+    segment.includes('\\') ||
+    /[\x00-\x1F\x7F]/.test(segment)
+  ) {
+    throw new Error(`Unsafe ${kind} path segment: ${segment}`);
+  }
+}
+
 export function rawArtifactPath(projectId: string, artifactId: string, filename: string): string {
+  assertSafeSegment(projectId, 'projectId');
+  assertSafeSegment(artifactId, 'artifactId');
+  assertSafeSegment(filename, 'filename');
   return `projects/${projectId}/raw/${artifactId}/${filename}`;
 }
 
 export function stageOutputPath(projectId: string, kind: StageKind, filename: string): string {
+  assertSafeSegment(projectId, 'projectId');
+  assertSafeSegment(filename, 'filename');
   return `projects/${projectId}/stages/${kind}/output/${filename}`;
 }
 
 export function codeGenBundlePath(projectId: string, filename: string): string {
+  assertSafeSegment(projectId, 'projectId');
+  assertSafeSegment(filename, 'filename');
   return `projects/${projectId}/stages/code_gen/bundle/${filename}`;
 }
 
@@ -105,6 +129,8 @@ export function stageContentJsonPath(projectId: string, kind: StageKind): string
 // though upload happily accepts either form.
 // Filenames follow the pattern screenshot-{NN}.ext created in stages/add.ts.
 export function imageBucketPath(projectId: string, filename: string): string {
+  assertSafeSegment(projectId, 'projectId');
+  assertSafeSegment(filename, 'filename');
   const m = /^screenshot-(\d+)/.exec(filename);
   if (!m) return `/projects/${projectId}/raw/${filename}`;
   const n = parseInt(m[1], 10);

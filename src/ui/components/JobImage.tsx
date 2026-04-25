@@ -22,10 +22,14 @@ import {
 //     rewriteImageUrlsForRender to bypass Streamdown's rehype-sanitize,
 //     which strips `image://` schemes from `src` attributes).
 // Both decode to the same {jobId, filename}.
+// Constrain jobId to a UUID and filename to a safe charset so an LLM
+// can't smuggle path traversal or cross-project lookups through markdown.
+const UUID_FRAGMENT = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const FILE_FRAGMENT = "[A-Za-z0-9._-]+";
 const MARKER_PATTERN = new RegExp(
-  `^https?://${IMAGE_MARKER_HOST.replace(/\./g, "\\.")}/([^/]+)/(.+)$`,
+  `^https?://${IMAGE_MARKER_HOST.replace(/\./g, "\\.")}/(${UUID_FRAGMENT})/(${FILE_FRAGMENT})$`,
 );
-const IMAGE_PATTERN = /^image:\/\/([^/]+)\/(.+)$/;
+const IMAGE_PATTERN = new RegExp(`^image://(${UUID_FRAGMENT})/(${FILE_FRAGMENT})$`);
 
 function parseSrc(
   src: string,

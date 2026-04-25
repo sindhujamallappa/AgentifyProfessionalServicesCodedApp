@@ -181,7 +181,7 @@ async function singleChatComplete(req: LlmCompletionRequest): Promise<LlmComplet
   const headers = await buildHeaders(model, req.folderId);
   const body = buildBody(req, model);
 
-  console.log(
+  console.debug(
     `[llmGateway] POST ${url}  model=${model}  msgs=${req.messages.length}  maxTokens=${body.max_tokens}`,
   );
   const started = performance.now();
@@ -203,7 +203,7 @@ async function singleChatComplete(req: LlmCompletionRequest): Promise<LlmComplet
   const json = (await res.json()) as unknown;
   const text = extractText(json);
   const usage = readUsage((json as { usage?: unknown }).usage);
-  console.log(
+  console.debug(
     `[llmGateway] ${res.status} ${ms}ms  in=${usage.inputTokens} out=${usage.outputTokens}  textLen=${text.length}`,
   );
   return { model, text, usage, latencyMs: ms };

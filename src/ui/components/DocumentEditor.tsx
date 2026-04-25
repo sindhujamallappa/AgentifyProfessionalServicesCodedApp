@@ -380,9 +380,19 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   const wholeDocTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Drop pending autosave timers if the editor unmounts mid-debounce so a
+  // lazy-loaded reload can't fire setState into a dead component tree.
+  useEffect(() => {
+    return () => {
+      if (wholeDocTimerRef.current) clearTimeout(wholeDocTimerRef.current);
+      if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
+    };
+  }, []);
+
   // Pre-resolved content: image:// URLs replaced with signed bucket download URLs.
   const [resolvedContent, setResolvedContent] = useState(content);
   useEffect(() => {
+    let cancelled = false;
     const combined = Object.values(content).join('\n');
     if (!combined.includes('image://')) {
       setResolvedContent(content);
@@ -391,8 +401,13 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     Promise.all(
       Object.entries(content).map(async ([k, v]) => [k, await resolveImageUrlsInMarkdownAsync(v)] as const)
     )
-      .then((entries) => setResolvedContent(Object.fromEntries(entries)))
+      .then((entries) => {
+        if (!cancelled) setResolvedContent(Object.fromEntries(entries));
+      })
       .catch((err) => console.error('[DocumentEditor] image resolution failed', err));
+    return () => {
+      cancelled = true;
+    };
   }, [content]);
 
   // Re-sync when the stage prop changes (e.g. new output arrives after stream).
