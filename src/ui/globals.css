@@ -1,0 +1,261 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ----------------------------------------------------------------------
+   Theme tokens — these CSS variables back the `surface`, `canvas`,
+   `line2`, `body`, and `bodySoft` Tailwind colors. Switching the
+   `<html>` between (no class) and `class="dark"` swaps every theme-aware
+   class on the page automatically.
+   ---------------------------------------------------------------------- */
+
+:root {
+  color-scheme: light;
+  --canvas: 240 249 252;       /* uipath.cloud (#F0F9FC) */
+  --surface: 255 255 255;      /* white */
+  --line2: 213 227 232;        /* uipath.line (#D5E3E8) */
+  --body: 23 33 37;            /* uipath.ink (#172125) */
+  --body-soft: 92 108 115;     /* uipath.muted (#5C6C73) */
+}
+
+html.dark {
+  color-scheme: dark;
+  --canvas: 23 33 37;          /* uipath.navy / ink (#172125) */
+  --surface: 41 57 64;         /* uipath.navyLight (#293940) */
+  --line2: 66 82 89;            /* slightly lighter than surface */
+  --body: 240 244 245;         /* near white */
+  --body-soft: 168 181 185;    /* muted cool grey */
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  @apply bg-canvas text-bodySoft font-sans antialiased;
+}
+
+.btn-primary {
+  @apply inline-flex items-center justify-center rounded-md bg-uipath-orange px-4 py-2 font-medium text-white shadow-sm transition hover:bg-uipath-orangeDark focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-uipath-orange disabled:cursor-not-allowed disabled:bg-uipath-line disabled:text-uipath-muted;
+}
+
+.btn-ghost {
+  @apply inline-flex items-center justify-center rounded-md border border-line2 bg-surface px-4 py-2 font-medium text-bodySoft transition hover:border-uipath-orange hover:text-uipath-orange focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-uipath-orange;
+}
+
+.card {
+  @apply rounded-lg bg-surface shadow-card border border-line2;
+}
+
+.input {
+  @apply w-full rounded-md border border-uipath-line bg-white px-3 py-1.5 text-sm text-uipath-ink placeholder:text-uipath-muted focus:border-uipath-orange focus:outline-none focus:ring-1 focus:ring-uipath-orange disabled:opacity-60 disabled:cursor-not-allowed read-only:bg-uipath-cloud/30;
+}
+
+html.dark .input {
+  background-color: rgb(var(--surface));
+  color: rgb(var(--body));
+  border-color: rgb(var(--line2));
+}
+html.dark .input:read-only {
+  background-color: rgb(var(--canvas));
+}
+
+/* ----------------------------------------------------------------------
+   Dark-mode overrides for components that hardcode bg-white / text-uipath-*.
+   These are scoped overrides so we can ship dark mode without rewriting
+   every component className. They map the most common bright surfaces
+   to the dark token equivalents.
+   ---------------------------------------------------------------------- */
+
+html.dark {
+  /* Bright surfaces → dark surface */
+}
+
+html.dark .bg-white,
+html.dark .bg-white\/80,
+html.dark .bg-white\/90,
+html.dark .bg-white\/70,
+html.dark .bg-white\/60,
+html.dark .bg-white\/50 {
+  background-color: rgb(41 57 64 / 0.95);  /* uipath.navyLight */
+}
+
+/* hover:bg-white used in TOC buttons and list rows */
+html.dark .hover\:bg-white:hover {
+  background-color: rgb(41 57 64 / 0.7);
+}
+
+html.dark .bg-uipath-cloud,
+html.dark .bg-uipath-cloud\/30,
+html.dark .bg-uipath-cloud\/40,
+html.dark .bg-uipath-cloud\/20,
+html.dark .bg-uipath-cloud\/50,
+html.dark .bg-uipath-cloud\/60 {
+  background-color: rgb(var(--canvas));
+}
+
+/* Gradient from-uipath-cloud headers appear as a bright patch in dark mode.
+   Remap to a subtle surface tint so card headers blend correctly. */
+html.dark .from-uipath-cloud,
+html.dark .from-uipath-cloud\/50 {
+  --tw-gradient-from: rgb(var(--surface) / 0.7);
+  --tw-gradient-stops: var(--tw-gradient-from), var(--tw-gradient-to, transparent);
+}
+
+/* StudioLaunchModal uses from-uipath-cloud/50 to-white slide-down banner */
+html.dark .to-white {
+  --tw-gradient-to: rgb(var(--surface));
+}
+
+html.dark .text-uipath-ink,
+html.dark .text-uipath-ink\/80,
+html.dark .text-uipath-ink\/70,
+html.dark .text-uipath-ink\/60,
+html.dark .text-uipath-ink\/90 {
+  color: rgb(var(--body));
+}
+
+html.dark .text-uipath-slate,
+html.dark .text-uipath-slate\/80,
+html.dark .text-uipath-slate\/70,
+html.dark .text-uipath-slate\/60 {
+  color: rgb(var(--body-soft));
+}
+
+html.dark .text-uipath-muted,
+html.dark .text-uipath-muted\/70,
+html.dark .text-uipath-muted\/60,
+html.dark .text-uipath-muted\/80 {
+  color: rgb(168 184 208 / 0.7);
+}
+
+html.dark .border-uipath-line,
+html.dark .border-uipath-line\/60 {
+  border-color: rgb(var(--line2));
+}
+
+html.dark .divide-uipath-line > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgb(var(--line2));
+}
+
+html.dark .bg-uipath-orangeSoft {
+  background-color: rgb(250 70 22 / 0.18);
+}
+html.dark .bg-uipath-orangeSoft\/60,
+html.dark .bg-uipath-orangeSoft\/50,
+html.dark .bg-uipath-orangeSoft\/40 {
+  background-color: rgb(250 70 22 / 0.14);
+}
+html.dark .text-uipath-orangeDark {
+  color: #FFB99E;
+}
+
+/* Editor / streaming preview readability in dark mode */
+html.dark .streamdown-live {
+  background-color: rgb(23 33 37);  /* uipath.ink */
+  color: rgb(var(--body));
+}
+html.dark .streamdown-live h2,
+html.dark .streamdown-live h3 {
+  color: rgb(var(--body));
+}
+
+/* MD editor toolbar text */
+html.dark .w-md-editor {
+  background-color: rgb(41 57 64);
+  color: rgb(var(--body));
+}
+html.dark .w-md-editor-text-pre > code,
+html.dark .w-md-editor-text-input,
+html.dark .w-md-editor-text {
+  color: rgb(var(--body)) !important;
+  background-color: rgb(23 33 37) !important;
+}
+
+/* CodeMirror — unified markdown editor. Match UiPath theme tokens so
+   the editor pane blends with the rest of the surface. */
+.md-unified-cm .cm-editor {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+  font-size: 13px;
+  background-color: rgb(var(--canvas));
+  color: rgb(var(--body));
+}
+.md-unified-cm .cm-scroller {
+  line-height: 1.55;
+}
+.md-unified-cm .cm-gutters {
+  background-color: rgb(var(--surface));
+  border-right-color: rgb(var(--line2));
+  color: rgb(var(--bodySoft));
+}
+.md-unified-cm .cm-activeLine,
+.md-unified-cm .cm-activeLineGutter {
+  background-color: rgba(250, 70, 22, 0.06);
+}
+.md-unified-cm .cm-selectionBackground,
+.md-unified-cm .cm-content ::selection {
+  background-color: rgba(250, 70, 22, 0.18) !important;
+}
+html.dark .md-unified-cm .cm-editor {
+  background-color: rgb(23 33 37);
+  color: rgb(var(--body));
+}
+html.dark .md-unified-cm .cm-gutters {
+  background-color: rgb(29 41 46);
+  border-right-color: rgb(var(--line2));
+}
+html.dark .md-unified-cm .cm-activeLine,
+html.dark .md-unified-cm .cm-activeLineGutter {
+  background-color: rgba(250, 70, 22, 0.1);
+}
+
+/* Gap callouts — the ADD prompt emits "Gap:" whenever the source is
+   missing required detail. Rendered red so reviewers can scan for them. */
+.gap-callout {
+  color: #dc2626; /* red-600 */
+  font-weight: 700;
+}
+blockquote:has(> p > strong.gap-callout),
+blockquote:has(> p > .gap-callout) {
+  border-left-color: #dc2626;
+  background-color: rgba(220, 38, 38, 0.06);
+}
+html.dark .gap-callout {
+  color: #fca5a5; /* red-300 — stays legible on dark ink surfaces */
+}
+html.dark blockquote:has(> p > strong.gap-callout),
+html.dark blockquote:has(> p > .gap-callout) {
+  background-color: rgba(252, 165, 165, 0.08);
+}
+
+/* Respect user motion preference — disable kanban pulses / shimmers /
+   stagger / count-bumps for anyone who asks for reduced motion. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-pipeline-pulse,
+  .animate-shimmer-once,
+  .animate-kanban-card-in,
+  .animate-count-bump,
+  .animate-cta-glow,
+  .animate-flow-right,
+  .animate-node-enter {
+    animation: none !important;
+  }
+}
+
+/* Placeholder callouts — softer amber signal for "To be completed",
+   "TBD", "N/A". Reviewers scan for these to know a section hasn't
+   been filled in yet. Distinct from the red Gap callouts, which mean
+   "we specifically need a number or value that's missing." */
+.placeholder-callout {
+  color: #b45309; /* amber-700 */
+  font-weight: 600;
+  background-color: rgba(251, 191, 36, 0.14); /* amber-400 @ ~14% */
+  padding: 0 0.2em;
+  border-radius: 0.15em;
+}
+html.dark .placeholder-callout {
+  color: #fcd34d; /* amber-300 */
+  background-color: rgba(252, 211, 77, 0.12);
+}

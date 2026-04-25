@@ -1,0 +1,1106 @@
+/**
+ * Adapter that exposes the `Job / StageDetail / StageOutput / AgentEvent` API
+ * the ported components consume, backed by UiPath Data Fabric entities and
+ * Storage Buckets. Replaces lib/api.ts and lib/sse.ts from the reference app.
+ *
+ * Design notes:
+ *   - Project ↔ AgentifyProject entity. project.Id is the job id.
+ *   - Stage ↔ AgentifyStage entity. stage.Id is the stage id.
+ *   - StageOutput is synthesized from AgentifyStage.contentMd / contentJson
+ *     plus aggregated AgentifyLLMRun token totals — no separate entity.
+ *   - Job-level status is derived from child stages, not stored on Project.
+ *   - Image extraction is not implemented (no server side); image helpers
+ *     are pass-throughs. Export URLs are generated on demand in the UI.
+ *   - AgentEvent streaming is stubbed; restore once a streaming source is
+ *     wired (UiPath Conversational Agent WS or polling on Stage rows).
+ */
+import {
+  type BucketContext,
+  codeGenBundlePath,
+  defaultBucketContext,
+  downloadArtifact,
+  downloadText,
+  getDownloadUrl,
+  imageBucketPath,
+  listProjectImages,
+  rawArtifactPath,
+  stageContentJsonPath,
+  stageContentMdPath,
+  stageOutputPath,
+  uploadArtifact,
+  uploadText,
+} from './buckets';
+import {
+  getEntityRepo,
+  type ArtifactRecord,
+  type LLMRunRecord,
+  type ProjectRecord,
+  type StageRecord,
+} from './entities';
+import { STAGE_ORDER, type StageKind } from '../stages/types';
+
+// ─── API types (mirror lib/api.ts in the reference) ────────────────────────
+
+export type JobStatus = 'uploaded' | 'running' | 'awaiting_review' | 'approved' | 'failed';
+export type UIStageStatus = 'pending' | 'running' | 'awaiting_review' | 'approved' | 'failed';
+export type InputType = 'pdd_doc' | 'video' | 'transcript' | 'meeting_url';
+
+export interface StageSummary {
+  id: string;
+  kind: string;
+  order: number;
+  status: UIStageStatus;
+  error?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+}
+
+export interface Job {
+  id: string;
+  input_type: InputType;
+  project_name?: string | null;
+  source_filename?: string | null;
+  source_url?: string | null;
+  status: JobStatus;
+  error?: string | null;
+  created_at: string;
+  updated_at: string;
+  stages: StageSummary[];
+}
+
+export interface StageOutput {
+  id: string;
+  stage_id: string;
+  content_json: Record<string, unknown>;
+  content_md: string;
+  content_html?: string;
+  token_usage?: { input_tokens: number; output_tokens: number; total_tokens: number } | null;
+  version: number;
+  approved_at?: string | null;
+}
+
+export interface StageDetail {
+  id: string;
+  job_id: string;
+  kind: string;
+  order: number;
+  status: UIStageStatus;
+  error?: string | null;
+  output?: StageOutput | null;
+}
+
+export interface HealthInfo {
+  status: string;
+  llm_provider: string;
+  model_display: string;
+}
+
+export interface OpenInStudioResult {
+  status: 'ok' | 'error' | 'missing_cli';
+  hint: string;
+  stdout: string;
+  stderr: string;
+  project_dir?: string;
+}
+
+export interface AutopilotResult {
+  status: 'ok' | 'error';
+  hint: string;
+  chars_sent?: number;
+}
+
+export type AgentEvent = {
+  seq: number;
+  type: string;
+  stage_id: string;
+  stage_kind?: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+};
+
+// Kept only so components that import it continue to resolve; the adapter
+// talks to UiPath via the SDK rather than a REST base URL.
+export const API_BASE = '';
+
+// ─── status mapping ────────────────────────────────────────────────────────
+
+function toUIStageStatus(status: StageRecord['status']): UIStageStatus {
+  switch (status) {
+    case 'pending':
+      return 'pending';
+    case 'running':
+      return 'running';
+    case 'awaiting_approval':
+      return 'awaiting_review';
+    case 'approved':
+    case 'complete':
+      return 'approved';
+    case 'rejected':
+      return 'failed';
+    default:
+      return 'pending';
+  }
+}
+
+function deriveJobStatus(stages: StageSummary[]): JobStatus {
+  if (stages.some((s) => s.status === 'running')) return 'running';
+  if (stages.some((s) => s.status === 'failed')) return 'failed';
+  if (stages.some((s) => s.status === 'awaiting_review')) return 'awaiting_review';
+  if (stages.length > 0 && stages.every((s) => s.status === 'approved')) return 'approved';
+  // Any approved stage means work has begun — treat the job as in-progress
+  // even if no stage is actively running this instant (e.g., the user just
+  // approved one and the next stage row hasn't flipped to 'running' yet).
+  // Without this, partially-approved jobs were reported as "Queued".
+  if (stages.some((s) => s.status === 'approved')) return 'running';
+  return 'uploaded';
+}
+
+// Browser-driven stages have no server-side runner. If a tab is refreshed,
+// closed, or HMR fires mid-run, the stage is left in "running" state with
+// no way to recover short of a manual restart. We surface that as a clear
+// "stale" signal in the UI after this cutoff so users can click Restart.
+const STALE_RUNNING_THRESHOLD_MS = 10 * 60 * 1000; // 10 minutes
+
+function toStageSummary(s: StageRecord): StageSummary {
+  const rawStatus = toUIStageStatus(s.status);
+  let status = rawStatus;
+  let error = (s as StageRecord & { errorDesc?: string }).errorDesc ?? null;
+  if (rawStatus === 'running' && s.startedAt) {
+    const startedAtMs = Date.parse(s.startedAt);
+    if (
+      Number.isFinite(startedAtMs) &&
+      Date.now() - startedAtMs > STALE_RUNNING_THRESHOLD_MS
+    ) {
+      status = 'failed';
+      if (!error) {
+        error =
+          'Stage orphaned: browser task did not complete (tab closed, refreshed, or HMR reload mid-run). Click Restart to re-run.';
+      }
+    }
+  }
+  return {
+    id: s.Id,
+    kind: s.kind,
+    order: s.sequence,
+    status,
+    error,
+    started_at: s.startedAt ?? null,
+    completed_at: s.completedAt ?? null,
+  };
+}
+
+function toStageDetail(s: StageRecord, output: StageOutput | null): StageDetail {
+  return {
+    id: s.Id,
+    job_id: s.projectId,
+    kind: s.kind,
+    order: s.sequence,
+    status: toUIStageStatus(s.status),
+    error: (s as StageRecord & { errorDesc?: string }).errorDesc ?? null,
+    output,
+  };
+}
+
+function toJob(project: ProjectRecord, stages: StageRecord[]): Job {
+  const p = project as ProjectRecord & {
+    inputType?: string;
+    sourceFilename?: string;
+    sourceUrl?: string;
+    updatedAt?: string;
+    errorDesc?: string;
+  };
+  const stageSummaries = stages
+    .slice()
+    .sort((a, b) => a.sequence - b.sequence)
+    .map(toStageSummary);
+  return {
+    id: project.Id,
+    input_type: (p.inputType as InputType | undefined) ?? 'pdd_doc',
+    project_name: project.name,
+    source_filename: p.sourceFilename ?? null,
+    source_url: p.sourceUrl ?? null,
+    status: deriveJobStatus(stageSummaries),
+    error: p.errorDesc ?? null,
+    created_at: project.createdAt,
+    updated_at: p.updatedAt ?? project.createdAt,
+    stages: stageSummaries,
+  };
+}
+
+// ─── reads ─────────────────────────────────────────────────────────────────
+
+// Module-level cache for listJobs. Survives route navigation within a
+// session (but not a full page refresh). Lets repeat mounts of "/" or
+// "/jobs" paint instantly from cache while polling + mutations keep the
+// cache honest.
+const JOBS_CACHE_TTL_MS = 30_000;
+let jobsCache: { value: Job[]; at: number } | null = null;
+let jobsInFlight: Promise<Job[]> | null = null;
+
+export function invalidateJobsCache(): void {
+  jobsCache = null;
+}
+
+async function fetchJobsFresh(): Promise<Job[]> {
+  const repo = getEntityRepo();
+  // Two parallel calls instead of 1 + N: fetch all projects and all stages
+  // once, then group stages by projectId client-side. Avoids the N+1 where
+  // we previously issued one stages.forProject() query per project.
+  const [projects, allStages] = await Promise.all([
+    repo.projects.list(),
+    repo.stages.list(),
+  ]);
+  const stagesByProject = new Map<string, StageRecord[]>();
+  for (const s of allStages) {
+    const list = stagesByProject.get(s.projectId);
+    if (list) list.push(s);
+    else stagesByProject.set(s.projectId, [s]);
+  }
+  const jobs = projects
+    .filter((p) => p.status !== 'archived')
+    .map((p) => toJob(p, stagesByProject.get(p.Id) ?? []));
+  jobs.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  return jobs;
+}
+
+export async function listJobs(opts?: { force?: boolean }): Promise<Job[]> {
+  // Serve a warm cache unless the caller explicitly asked for fresh data
+  // (polling loops pass force=true so the 10s tick always gets the truth).
+  if (!opts?.force && jobsCache && Date.now() - jobsCache.at < JOBS_CACHE_TTL_MS) {
+    return jobsCache.value;
+  }
+  // Dedupe overlapping callers — StrictMode double-mount, two pages mounting
+  // at once, etc. — onto a single network request.
+  if (jobsInFlight) return jobsInFlight;
+  jobsInFlight = fetchJobsFresh()
+    .then((value) => {
+      jobsCache = { value, at: Date.now() };
+      return value;
+    })
+    .finally(() => {
+      jobsInFlight = null;
+    });
+  return jobsInFlight;
+}
+
+// Per-job cache + in-flight dedupe. Two callers asking for the same job
+// inside the TTL window share the result; two simultaneous callers share
+// the same network request. Polling loops pass {force:true} to bypass the
+// TTL but still ride the in-flight dedupe.
+const JOB_CACHE_TTL_MS = 2_000;
+type JobCacheEntry = { value: Job; at: number };
+const jobCache = new Map<string, JobCacheEntry>();
+const jobInFlight = new Map<string, Promise<Job>>();
+
+export function invalidateJobCache(id?: string): void {
+  if (id !== undefined) jobCache.delete(id);
+  else jobCache.clear();
+}
+
+async function fetchJobFresh(id: string): Promise<Job> {
+  const repo = getEntityRepo();
+  const [project, stages] = await Promise.all([
+    repo.projects.byId(id),
+    repo.stages.forProject(id),
+  ]);
+  if (!project) throw new Error(`Job ${id} not found`);
+  return toJob(project, stages);
+}
+
+export async function getJob(id: string, opts?: { force?: boolean }): Promise<Job> {
+  if (!opts?.force) {
+    const cached = jobCache.get(id);
+    if (cached && Date.now() - cached.at < JOB_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
+  const existing = jobInFlight.get(id);
+  if (existing) return existing;
+  const promise = fetchJobFresh(id)
+    .then((value) => {
+      jobCache.set(id, { value, at: Date.now() });
+      return value;
+    })
+    .finally(() => {
+      jobInFlight.delete(id);
+    });
+  jobInFlight.set(id, promise);
+  return promise;
+}
+
+async function buildStageOutput(stage: StageRecord): Promise<StageOutput | null> {
+  const s = stage as StageRecord & {
+    contentMd?: string;
+    contentJson?: string;
+    version?: number;
+    approvedAt?: string;
+    status: StageRecord['status'];
+  };
+
+  // Running stages never return their previous output — we want the UI to
+  // render the "regenerating" / "waiting for agent" state instead of the
+  // stale draft until the new content lands.
+  if (s.status === 'running') return null;
+
+  // Full content lives in the bucket (MULTILINE_TEXT caps at 10k chars).
+  // contentMd on the row is just a preview; contentJson is never stored
+  // on the row. outputBucketPath is the JSON's bucket path.
+  const ctx = defaultBucketContext();
+  let parsedJson: Record<string, unknown> = {};
+  let fullMd = '';
+  let haveOutput = false;
+
+  if (s.outputBucketPath) {
+    try {
+      const raw = await downloadText(ctx, s.outputBucketPath);
+      parsedJson = JSON.parse(raw) as Record<string, unknown>;
+      haveOutput = true;
+    } catch (err) {
+      console.warn(`[buildStageOutput] failed to load JSON from bucket: ${err}`);
+    }
+    try {
+      fullMd = await downloadText(ctx, stageContentMdPath(stage.projectId, stage.kind));
+      haveOutput = true;
+    } catch (err) {
+      // Markdown is a nicety; fall back to the preview on the row.
+      fullMd = s.contentMd ?? '';
+    }
+  } else if (s.contentMd || s.contentJson) {
+    // Legacy rows that predate the bucket migration.
+    fullMd = s.contentMd ?? '';
+    if (s.contentJson) {
+      try {
+        parsedJson = JSON.parse(s.contentJson) as Record<string, unknown>;
+      } catch {
+        parsedJson = {};
+      }
+    }
+    haveOutput = true;
+  }
+
+  if (!haveOutput) return null;
+
+  const runs = await getEntityRepo().llmRuns.forStage(stage.Id);
+  let tokenUsage: StageOutput['token_usage'] = null;
+  if (runs.length > 0) {
+    const input = runs.reduce((n, r: LLMRunRecord) => n + (r.inputTokens || 0), 0);
+    const output = runs.reduce((n, r: LLMRunRecord) => n + (r.outputTokens || 0), 0);
+    tokenUsage = { input_tokens: input, output_tokens: output, total_tokens: input + output };
+  }
+
+  return {
+    id: stage.Id,
+    stage_id: stage.Id,
+    content_json: parsedJson,
+    content_md: fullMd,
+    version: s.version ?? 1,
+    approved_at: s.approvedAt ?? null,
+    token_usage: tokenUsage,
+  };
+}
+
+// Per-stage cache keyed on (version, status). The cheap entity byId still
+// runs every call so we always observe row transitions, but the expensive
+// bucket downloads (JSON + Markdown) only fire when the stage actually
+// moved. Returns the same StageDetail reference on a cache hit, so React
+// state updates are a no-op and downstream renderers (Streamdown, editors)
+// don't re-mount.
+type StageCacheEntry = {
+  value: StageDetail;
+  version: number;
+  status: StageRecord['status'];
+};
+const stageCache = new Map<string, StageCacheEntry>();
+const stageInFlight = new Map<string, Promise<StageDetail>>();
+
+export function invalidateStageCache(id?: string): void {
+  if (id !== undefined) stageCache.delete(id);
+  else stageCache.clear();
+}
+
+async function fetchStageFresh(id: string): Promise<StageDetail> {
+  const repo = getEntityRepo();
+  const stage = await repo.stages.byId(id);
+  if (!stage) throw new Error(`Stage ${id} not found`);
+  const s = stage as StageRecord & { version?: number };
+  const cached = stageCache.get(id);
+  if (
+    cached &&
+    cached.version === (s.version ?? 1) &&
+    cached.status === s.status
+  ) {
+    return cached.value;
+  }
+  const output = await buildStageOutput(stage);
+  const detail = toStageDetail(stage, output);
+  stageCache.set(id, {
+    value: detail,
+    version: s.version ?? 1,
+    status: s.status,
+  });
+  return detail;
+}
+
+export async function getStage(id: string): Promise<StageDetail> {
+  const existing = stageInFlight.get(id);
+  if (existing) return existing;
+  const promise = fetchStageFresh(id).finally(() => {
+    stageInFlight.delete(id);
+  });
+  stageInFlight.set(id, promise);
+  return promise;
+}
+
+// ─── writes ────────────────────────────────────────────────────────────────
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+async function createInitialStages(projectId: string): Promise<void> {
+  const repo = getEntityRepo();
+  for (let i = 0; i < STAGE_ORDER.length; i++) {
+    const kind = STAGE_ORDER[i]!;
+    await repo.stages.insert({
+      projectId,
+      kind,
+      status: 'pending',
+      sequence: i,
+      ...({ version: 1 } as Partial<StageRecord>),
+    });
+  }
+}
+
+export async function uploadFile(
+  inputType: 'pdd_doc' | 'video' | 'transcript',
+  file: File,
+  projectName: string,
+): Promise<{ job_id: string }> {
+  const repo = getEntityRepo();
+  const createdAt = nowIso();
+  const project = await repo.projects.insert({
+    name: projectName,
+    ownerEmail: 'unknown@agentify.local',
+    status: 'active',
+    currentStageKind: 'pdd',
+    createdAt,
+    ...({
+      inputType,
+      sourceFilename: file.name,
+      updatedAt: createdAt,
+    } as Partial<ProjectRecord>),
+  });
+
+  const artifactKey = crypto.randomUUID();
+  const path = rawArtifactPath(project.Id, artifactKey, file.name);
+  await repo.artifacts.insert({
+    projectId: project.Id,
+    kind: inputTypeToArtifactKind(inputType),
+    bucketPath: path,
+    mimeType: file.type || 'application/octet-stream',
+    sizeBytes: file.size,
+  });
+  await uploadArtifact(defaultBucketContext(), path, file);
+
+  await createInitialStages(project.Id);
+
+  // Kick off ADD in the background so the upload button returns fast and
+  // the user lands on the detail page immediately. Polling picks up the
+  // running → awaiting_review transition when the LLM completes.
+  await firstStageKickoff(project.Id);
+
+  invalidateJobsCache();
+  return { job_id: project.Id };
+}
+
+/**
+ * Kick the first stage's LLM run right after upload. The row-level update
+ * (status → running) is awaited so the returned job already shows the
+ * running state; the LLM itself runs in the background and polling picks
+ * up the completion.
+ */
+async function firstStageKickoff(projectId: string): Promise<void> {
+  try {
+    const repo = getEntityRepo();
+    const stages = await repo.stages.forProject(projectId);
+    const first = stages.find((s) => s.sequence === 0);
+    if (!first) return;
+    await repo.stages.update({
+      Id: first.Id,
+      status: 'running',
+      startedAt: nowIso(),
+    });
+    const stageId = first.Id;
+    void (async () => {
+      try {
+        const { runStage } = await import('../stages/engine');
+        await runStage(stageId);
+      } catch (err) {
+        console.error('[firstStageKickoff] runStage failed:', err);
+      }
+    })();
+  } catch (err) {
+    console.error('[firstStageKickoff] setup failed:', err);
+  }
+}
+
+export async function uploadUrl(url: string, projectName: string): Promise<{ job_id: string }> {
+  const repo = getEntityRepo();
+  const createdAt = nowIso();
+  const project = await repo.projects.insert({
+    name: projectName,
+    ownerEmail: 'unknown@agentify.local',
+    status: 'active',
+    currentStageKind: 'pdd',
+    createdAt,
+    ...({
+      inputType: 'meeting_url',
+      sourceUrl: url,
+      updatedAt: createdAt,
+    } as Partial<ProjectRecord>),
+  });
+  await createInitialStages(project.Id);
+  void firstStageKickoff(project.Id);
+  invalidateJobsCache();
+  return { job_id: project.Id };
+}
+
+export async function saveStageOutput(
+  id: string,
+  content_json: Record<string, unknown>,
+): Promise<StageOutput> {
+  const repo = getEntityRepo();
+  const current = await getStage(id);
+  const existingMd = current.output?.content_md ?? '';
+  const embeddedMd = typeof content_json._md === 'string' ? content_json._md : existingMd;
+  const json = { ...content_json };
+  delete json._md;
+
+  const kind = current.kind as StageKind;
+  const projectId = current.job_id;
+  const ctx = defaultBucketContext();
+  const jsonPath = stageContentJsonPath(projectId, kind);
+  const mdPath = stageContentMdPath(projectId, kind);
+
+  await uploadText(ctx, jsonPath, JSON.stringify(json), 'application/json');
+  await uploadText(ctx, mdPath, embeddedMd, 'text/markdown');
+
+  await repo.stages.update({
+    Id: id,
+    outputBucketPath: jsonPath,
+    ...({
+      contentMd: embeddedMd.slice(0, 9_500),
+      version: (current.output?.version ?? 0) + 1,
+    } as Partial<StageRecord>),
+  });
+
+  invalidateJobsCache();
+  invalidateStageCache(id);
+  invalidateJobCache(projectId);
+  const updated = await getStage(id);
+  return updated.output!;
+}
+
+export async function approveStage(id: string): Promise<StageDetail> {
+  const repo = getEntityRepo();
+  // Only fetch enough to know the order / job_id. Skip bucket downloads.
+  const stage = await repo.stages.byId(id);
+  if (!stage) throw new Error(`Stage ${id} not found`);
+  const now = nowIso();
+
+  await repo.stages.update({
+    Id: id,
+    status: 'approved',
+    completedAt: now,
+    ...({ approvedAt: now } as Partial<StageRecord>),
+  });
+  invalidateJobsCache();
+  invalidateStageCache(id);
+  invalidateJobCache(stage.projectId);
+
+  const nextIdx = stage.sequence + 1;
+  if (nextIdx < STAGE_ORDER.length) {
+    // Background: look up the next stage, flip to running, kick LLM.
+    void (async () => {
+      try {
+        const projectStages = await repo.stages.forProject(stage.projectId);
+        const next = projectStages.find((s) => s.sequence === nextIdx);
+        if (!next) return;
+        await repo.stages.update({ Id: next.Id, status: 'running', startedAt: nowIso() });
+        await repo.projects.update({
+          Id: stage.projectId,
+          currentStageKind: next.kind as StageKind,
+        });
+        invalidateJobsCache();
+        invalidateStageCache(next.Id);
+        invalidateJobCache(stage.projectId);
+        const { runStage } = await import('../stages/engine');
+        await runStage(next.Id);
+      } catch (err) {
+        console.error('[approveStage] advance failed:', err);
+      }
+    })();
+  }
+
+  return {
+    id,
+    job_id: stage.projectId,
+    kind: stage.kind,
+    order: stage.sequence,
+    status: 'approved',
+    error: null,
+    output: null,
+  };
+}
+
+export async function restartStage(id: string): Promise<void> {
+  const repo = getEntityRepo();
+  const startedAt = nowIso();
+
+  // Kick off both the DB clear and the LLM run in the background so the
+  // click returns immediately. The polling subscription in the UI picks up
+  // the status transition and eventual content arrival, so we don't need
+  // to return a StageDetail here.
+  void (async () => {
+    try {
+      await repo.stages.update({
+        Id: id,
+        status: 'running',
+        startedAt,
+        outputBucketPath: '',
+        ...({
+          errorDesc: '',
+          contentMd: '',
+          approvedAt: null,
+        } as Partial<StageRecord>),
+      });
+      invalidateJobsCache();
+      invalidateStageCache(id);
+      // We don't have the parent project ID without an extra fetch, so
+      // clear all per-job caches; the next poll/visit re-warms cheaply.
+      invalidateJobCache();
+      const { runStage } = await import('../stages/engine');
+      await runStage(id);
+    } catch (err) {
+      console.error('[restartStage] failed:', err);
+    }
+  })();
+}
+
+export async function deleteJob(id: string): Promise<void> {
+  const repo = getEntityRepo();
+  await repo.projects.update({ Id: id, status: 'archived' });
+  invalidateJobsCache();
+  invalidateJobCache(id);
+}
+
+export async function cloneJob(id: string): Promise<{ job_id: string }> {
+  const original = await getJob(id);
+  const repo = getEntityRepo();
+  const createdAt = nowIso();
+  const project = await repo.projects.insert({
+    name: `${original.project_name ?? 'Project'} (copy)`,
+    ownerEmail: 'unknown@agentify.local',
+    status: 'active',
+    currentStageKind: 'pdd',
+    createdAt,
+    ...({
+      inputType: original.input_type,
+      sourceFilename: original.source_filename ?? undefined,
+      sourceUrl: original.source_url ?? undefined,
+      updatedAt: createdAt,
+    } as Partial<ProjectRecord>),
+  });
+  await createInitialStages(project.Id);
+  invalidateJobsCache();
+  return { job_id: project.Id };
+}
+
+// ─── health ────────────────────────────────────────────────────────────────
+
+export async function fetchHealth(): Promise<HealthInfo> {
+  return {
+    status: 'ok',
+    llm_provider: 'UiPath LLM Gateway',
+    model_display: (import.meta.env.VITE_UIPATH_LLM_MODEL as string) ?? 'claude-sonnet-4',
+  };
+}
+
+// ─── exports / downloads ───────────────────────────────────────────────────
+
+export function stageDocxUrl(id: string): string {
+  return `#/export/docx/${id}`;
+}
+export function stageXlsxUrl(id: string): string {
+  return `#/export/xlsx/${id}`;
+}
+export function stageZipUrl(id: string): string {
+  return `#/export/zip/${id}`;
+}
+
+// ─── Studio handoff — stubbed for MVP, deep link wired later ───────────────
+
+export async function openStageInStudio(id: string): Promise<OpenInStudioResult> {
+  // Browser Coded App: try the uipath-studio:// protocol handler. We can't
+  // reliably detect whether the scheme is registered (most browsers only
+  // let you fall back via a catch-block after attempting navigation), so we
+  // fire the URL and report an optimistic "ok" + hint the user on how to
+  // confirm. The StudioHandoffView renders a "Download bundle" fallback
+  // whenever status !== "ok", so if the protocol handler isn't registered
+  // the user is not stuck.
+  const deepLink = `uipath-studio://open?stage=${encodeURIComponent(id)}`;
+  try {
+    if (typeof window !== 'undefined') {
+      window.location.href = deepLink;
+    }
+    return {
+      status: 'ok',
+      hint:
+        'Launched uipath-studio://. If Studio did not open, your OS may not have the protocol handler registered — use "Download bundle" below and open the folder in Studio manually.',
+      stdout: deepLink,
+      stderr: '',
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      status: 'error',
+      hint: `Could not invoke Studio protocol handler: ${msg}`,
+      stdout: '',
+      stderr: msg,
+    };
+  }
+}
+
+export async function sendStageToAutopilot(_id: string): Promise<AutopilotResult> {
+  return {
+    status: 'error',
+    hint: 'Autopilot clipboard handoff runs inside Studio; not available from the browser.',
+  };
+}
+
+// ─── image helpers ─────────────────────────────────────────────────────────
+
+// Returns the image:// URL stored in markdown (used for copy-to-clipboard).
+export function jobImageUrl(jobId: string, filename: string): string {
+  return `image://${jobId}/${filename}`;
+}
+
+// Cache of bucket path → blob: object URL to avoid re-fetching within a session.
+const imageBlobUrlCache = new Map<string, string>();
+
+// Fetches an image via the SDK (handles auth) and returns a blob: URL the browser
+// can use directly in <img> tags without CORS or auth-header issues.
+async function getImageBlobUrl(ctx: BucketContext, path: string): Promise<string> {
+  if (imageBlobUrlCache.has(path)) return imageBlobUrlCache.get(path)!;
+  const blob = await downloadArtifact(ctx, path);
+  const url = URL.createObjectURL(blob);
+  imageBlobUrlCache.set(path, url);
+  return url;
+}
+
+// Resolves a single image filename to a blob: URL for use in <img> src.
+export async function resolveJobImageUrl(jobId: string, filename: string): Promise<string> {
+  const path = imageBucketPath(jobId, filename);
+  return getImageBlobUrl(defaultBucketContext(), path);
+}
+
+// Synchronous lookup into the same cache `resolveImageUrls` populates.
+// Used by markdown urlTransform handlers — when the async resolver has
+// already fetched an image, this returns its blob: URL without a network
+// hop, so renderers don't have to rely on the markdown text being pre-
+// swapped (and don't fall back to dead `/api/...` paths the way the old
+// reference-app rewrite did).
+export function lookupImageBlobUrl(jobId: string, filename: string): string | null {
+  const path = imageBucketPath(jobId, filename);
+  return imageBlobUrlCache.get(path) ?? null;
+}
+
+// Streamdown's bundled rehype-sanitize uses the default schema which only
+// allows `src` with http/https protocols — `image://...` and even `blob:`
+// get stripped, so rehype-harden then sees an <img> with no src and
+// replaces it with a "[Image blocked]" span. We can't reconfigure their
+// schema without rebuilding the whole rehype pipeline, so the workaround
+// is to rewrite the markdown text BEFORE Streamdown sees it: swap
+// `image://JOB/FILE` for an opaque `https://...invalid/JOB/FILE`. Sanitize
+// then allows the URL through, harden's wildcard prefix accepts http/https,
+// and the `components.img` override (JobImage) recognises the marker host
+// and resolves the real bucket image.
+export const IMAGE_MARKER_HOST = 'uipath-image.invalid';
+const IMAGE_RAW_PATTERN = /image:\/\/([^/\s)"']+)\/([^\s)"']+)/g;
+// Matches a markdown link `[alt](image://JOB/FILE)` regardless of whether
+// the URL has been rewritten to the marker yet. The leading `!` test in
+// the replacer skips already-imagified syntax.
+const IMAGE_LINK_PATTERN =
+  /\[([^\]]*)\]\(image:\/\/([^/\s)"']+)\/([^\s)"']+)\)/g;
+
+export function rewriteImageUrlsForRender(md: string): string {
+  if (!md || !md.includes('image://')) return md;
+  // Step 1: promote any `[alt](image://…)` link syntax to `![alt](image://…)`
+  // image syntax. The LLM occasionally emits screenshot references as links,
+  // which markdown would render as a clickable `<a href="image://…">` —
+  // bypassing our JobImage component override entirely. image:// is our
+  // internal screenshot scheme, so it should always be an inline image.
+  const imagified = md.replace(
+    IMAGE_LINK_PATTERN,
+    (match, alt, jobId, file, offset: number, source: string) => {
+      if (offset > 0 && source[offset - 1] === '!') return match; // already an image
+      return `![${alt}](image://${jobId}/${file})`;
+    },
+  );
+  // Step 2: rewrite image://JOB/FILE → https://uipath-image.invalid/JOB/FILE
+  // so Streamdown's bundled rehype-sanitize allows the src through. The
+  // JobImage component decodes the marker host and pulls the real bytes
+  // from the bucket cache.
+  return imagified.replace(
+    IMAGE_RAW_PATTERN,
+    (_match, jobId, file) => `https://${IMAGE_MARKER_HOST}/${jobId}/${file}`,
+  );
+}
+
+// Substitutes `image://JOB/FILE` URLs in the markdown with the marker
+// host URL Streamdown's sanitize plugin will accept, AND warms the blob:
+// cache as a side effect so JobImage's first render is a sync cache hit.
+//
+// Why not return blob: URLs directly in the text? Streamdown bundles
+// rehype-sanitize with the default schema, which only allows `src` with
+// http/https — `blob:` and `image://` both get stripped, and rehype-harden
+// (running after sanitize) then replaces the bare <img> with an
+// "[Image blocked]" span. Rewriting to the marker host bypasses sanitize;
+// JobImage decodes the marker and pulls the blob from the cache populated
+// here.
+async function resolveImageUrls(text: string): Promise<string> {
+  if (!text || !text.includes('image://')) return text ?? '';
+  const matches = [...text.matchAll(IMAGE_RAW_PATTERN)];
+  if (matches.length === 0) return text;
+  const ctx = defaultBucketContext();
+  await Promise.all(matches.map(async ([, jobId, filename]) => {
+    const path = imageBucketPath(jobId, filename);
+    if (imageBlobUrlCache.has(path)) return;
+    try {
+      await getImageBlobUrl(ctx, path);
+    } catch (err) {
+      console.error('[image] failed to resolve', `image://${jobId}/${filename}`, err);
+    }
+  }));
+  return rewriteImageUrlsForRender(text);
+}
+
+export async function resolveImageUrlsInMarkdownAsync(md: string): Promise<string> {
+  return resolveImageUrls(md);
+}
+
+export async function resolveImageUrlsInHtmlAsync(html: string): Promise<string> {
+  return resolveImageUrls(html);
+}
+
+// Kept for backward compatibility — callers that cannot easily go async.
+export function resolveImageUrlsInMarkdown(md: string): string {
+  return md ?? '';
+}
+
+export function resolveImageUrlsInHtml(html: string): string {
+  return html ?? '';
+}
+
+export async function listJobImages(jobId: string): Promise<string[]> {
+  try {
+    const images = await listProjectImages(defaultBucketContext(), jobId);
+    console.log('[image] listJobImages', jobId, '→', images);
+    return images;
+  } catch (err) {
+    console.error('[image] listJobImages failed', jobId, err);
+    return [];
+  }
+}
+
+// ─── stub the job-level event stream ───────────────────────────────────────
+
+/**
+ * Polling fallback for the reference app's SSE stream. Every POLL_INTERVAL_MS
+ * we fetch the job, diff the stage set, and emit synthetic AgentEvents for
+ * any status transitions since the last tick. The fetched Job is also
+ * pushed through `options.onJob` so the UI doesn't need its own parallel
+ * `getJob` poll — this is the single source of truth for detail-page data.
+ *
+ *   - chained setTimeout (no overlap on slow networks)
+ *   - paused while the tab is hidden, kicked on visibilitychange → visible
+ *   - in-flight protection: a visibility return mid-fetch queues a follow-up
+ *
+ * Swap for a real WebSocket / UiPath event stream when that's wired.
+ */
+const POLL_INTERVAL_MS = 4_000;
+
+export function subscribeJobEvents(
+  jobId: string,
+  onEvent: (e: AgentEvent) => void,
+  options?: {
+    onJob?: (j: Job) => void;
+    onError?: (err: unknown) => void;
+  },
+): () => void {
+  let stopped = false;
+  let seq = 0;
+  let lastByStage: Record<string, { status: UIStageStatus; startedAt?: number }> = {};
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let inFlight = false;
+  let refetchPending = false;
+
+  const isHidden = () =>
+    typeof document !== 'undefined' && document.hidden;
+
+  const schedule = () => {
+    if (stopped || timer !== null || isHidden()) return;
+    timer = setTimeout(() => {
+      timer = null;
+      void tick();
+    }, POLL_INTERVAL_MS);
+  };
+
+  const tick = async () => {
+    if (stopped) return;
+    if (inFlight) {
+      refetchPending = true;
+      return;
+    }
+    if (isHidden()) return;
+    inFlight = true;
+    try {
+      const job = await getJob(jobId, { force: true });
+      if (stopped) return;
+      options?.onJob?.(job);
+      const nextByStage: Record<string, { status: UIStageStatus; startedAt?: number }> = {};
+      for (const s of job.stages) {
+        const prev = lastByStage[s.id];
+        const startedAt =
+          s.status === 'running'
+            ? (prev?.startedAt ??
+              (s.started_at ? Date.parse(s.started_at) : Date.now()))
+            : undefined;
+        nextByStage[s.id] = startedAt !== undefined ? { status: s.status, startedAt } : { status: s.status };
+      }
+
+      for (const [stageId, nextState] of Object.entries(nextByStage)) {
+        const prev = lastByStage[stageId];
+        const statusChanged = !prev || prev.status !== nextState.status;
+        const stage = job.stages.find((s) => s.id === stageId);
+
+        if (statusChanged) {
+          if (nextState.status === 'running') {
+            emit('stage.started', stageId, stage?.kind, {
+              kind: stage?.kind,
+            });
+          } else if (nextState.status === 'awaiting_review') {
+            emit('stage.completed', stageId, stage?.kind, {});
+          } else if (nextState.status === 'approved') {
+            emit('stage.approved', stageId, stage?.kind, {});
+          } else if (nextState.status === 'failed') {
+            emit('stage.failed', stageId, stage?.kind, {
+              error: stage?.error ?? '',
+            });
+          }
+        }
+
+        // Heartbeat: while still running, emit an `agent.thinking` row so
+        // the LiveAgentPanel reflects forward progress. mergeTimelineItem
+        // in the panel replaces consecutive thinking rows in place, so this
+        // behaves as a live status indicator rather than log spam.
+        if (nextState.status === 'running' && nextState.startedAt !== undefined) {
+          const elapsed = Math.max(0, Math.round((Date.now() - nextState.startedAt) / 1000));
+          emit('agent.thinking', stageId, stage?.kind, {
+            text: thinkingText(stage?.kind, elapsed),
+          });
+        }
+      }
+      lastByStage = nextByStage;
+    } catch (err) {
+      if (!stopped) options?.onError?.(err);
+    } finally {
+      inFlight = false;
+      if (stopped) return;
+      if (refetchPending) {
+        refetchPending = false;
+        void tick();
+      } else {
+        schedule();
+      }
+    }
+  };
+
+  const emit = (
+    type: string,
+    stageId: string,
+    stageKind: string | undefined,
+    payload: Record<string, unknown>,
+  ): void => {
+    onEvent({
+      seq: ++seq,
+      type,
+      stage_id: stageId,
+      ...(stageKind ? { stage_kind: stageKind } : {}),
+      payload,
+      created_at: new Date().toISOString(),
+    });
+  };
+
+  const onVisible = () => {
+    if (stopped || isHidden()) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    void tick();
+  };
+
+  // First tick fires immediately so the page paints without a 4s wait.
+  void tick();
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisible);
+  }
+
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisible);
+    }
+  };
+}
+
+function thinkingText(stageKind: string | undefined, elapsedSec: number): string {
+  const label = (() => {
+    switch (stageKind) {
+      case 'pdd':
+        return 'Drafting the Agent Design Document (ADD)';
+      case 'sdd':
+        return 'Drafting the Agentic Solution Design Document (ASDD)';
+      case 'test_cases':
+        return 'Generating positive / negative test cases and UAT plan';
+      case 'code_gen':
+        return 'Composing Build Automation Briefing for UiPath Studio';
+      default:
+        return 'Generating stage output';
+    }
+  })();
+
+  // Rough step progression so the text changes as time passes. Opus runs
+  // commonly take 30–90s; show cues the reviewer will recognise.
+  let step: string;
+  if (elapsedSec < 5) step = 'Loading source from bucket…';
+  else if (elapsedSec < 10) step = 'Extracting text (mammoth / pdfjs)…';
+  else if (elapsedSec < 20) step = 'Sending prompt to UiPath LLM Gateway…';
+  else step = 'Waiting for model response (Claude Opus is generating sections)…';
+
+  return `${label} — ${step}  (${elapsedSec}s elapsed)`;
+}
+
+// ─── helpers ───────────────────────────────────────────────────────────────
+
+function inputTypeToArtifactKind(t: InputType): ArtifactRecord['kind'] {
+  if (t === 'pdd_doc') return 'brd';
+  if (t === 'video') return 'video';
+  if (t === 'transcript') return 'transcript';
+  return 'meeting_url';
+}
+
+// Re-exports so `@/lib/api` and `@/lib/sse` wrapper modules stay 1-line.
+export { codeGenBundlePath, stageOutputPath, downloadArtifact, getDownloadUrl };

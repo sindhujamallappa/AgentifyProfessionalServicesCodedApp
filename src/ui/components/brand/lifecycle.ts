@@ -1,0 +1,49 @@
+// Single source of truth for the delivery lifecycle stages shown in the UI.
+// Add new stages here when you build them — the LifecycleStepper and
+// NextStepsPanel will pick them up automatically.
+
+export type LifecycleStage = {
+  kind: string; // must match a stage `kind` in the backend
+  label: string;
+  description: string;
+  available: boolean; // false → shown as "Coming soon"
+};
+
+export const LIFECYCLE_STAGES: LifecycleStage[] = [
+  {
+    kind: "pdd",
+    label: "Agent Design Document",
+    description: "Upload a BRD/SOP, transcript, or video — we draft the ADD.",
+    available: true,
+  },
+  {
+    kind: "sdd",
+    label: "Solution Agent Design Document",
+    description: "Generate the ASDD from the approved ADD.",
+    available: true,
+  },
+  {
+    kind: "test_cases",
+    label: "Test Cases",
+    description:
+      "Generate positive/negative test cases and a UAT plan from the approved ADD + ASDD.",
+    available: true,
+  },
+  {
+    kind: "code_gen",
+    label: "Code Generation",
+    description:
+      "Generate the UiPath project (XAML / agent / .flow) from the approved ADD + ASDD.",
+    available: true,
+  },
+];
+
+export function getStageLabel(kind: string): string {
+  return LIFECYCLE_STAGES.find((s) => s.kind === kind)?.label ?? kind;
+}
+
+export function nextStage(kind: string): LifecycleStage | null {
+  const idx = LIFECYCLE_STAGES.findIndex((s) => s.kind === kind);
+  if (idx < 0 || idx + 1 >= LIFECYCLE_STAGES.length) return null;
+  return LIFECYCLE_STAGES[idx + 1];
+}
