@@ -22,7 +22,6 @@ import {
 } from "@/lib/api";
 import { lazy, Suspense } from "react";
 import { subscribeJobEvents } from "@/lib/sse";
-import { countSectionIssues } from "@/lib/placeholders";
 import { pingStageLive } from "@/lib/stageLiveness";
 import { StudioHandoffView } from "@/components/StudioHandoffView";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
@@ -352,10 +351,6 @@ export default function JobDetailPage() {
     }
   }, [stage]);
 
-  // Bottom drawer state (editor). Starts closed; only the user's click
-  // opens it — the page never auto-opens the drawer on load.
-  const [drawerOpen, setDrawerOpen] = useState(false);
-
   // First-load failure: no job state to render. Show a focused error block
   // with retry — this is the only path that fully replaces the workspace.
   if (!job && error) {
@@ -522,8 +517,9 @@ export default function JobDetailPage() {
 
         <div className="space-y-4">
           {/* Approved stages swap the running loader for an inline
-              read-only draft view. While a stage is awaiting HITL review
-              the editable bottom drawer is the user's editing surface.
+              read-only draft view. At awaiting_review we render the
+              EDITABLE editor directly inline so the user can scroll,
+              edit, and save without going through a slide-up drawer.
 
               Special case: code_gen is a Studio-handoff stage with no
               LLM output — render the static handoff panel inline at
@@ -535,12 +531,19 @@ export default function JobDetailPage() {
               <CompletedDraftView stage={stage} />
             </Suspense>
           ) : stage?.status === "awaiting_review" && stage.output ? (
-            // Generation done, awaiting HITL review — show structured
-            // read-only preview matching the DocumentEditor layout. The
-            // editable drawer is still available below.
-            <Suspense fallback={<PanelFallback />}>
-              <DocumentEditor stage={stage} readOnly={true} />
-            </Suspense>
+            // Generation done — inline editable editor. test_cases has a
+            // different schema (cases array + UAT plan), so it gets the
+            // dedicated TestCaseEditor; everything else uses
+            // DocumentEditor's section-based layout.
+            stage.kind === "test_cases" ? (
+              <Suspense fallback={<PanelFallback />}>
+                <TestCaseEditor stage={stage} readOnly={false} />
+              </Suspense>
+            ) : (
+              <Suspense fallback={<PanelFallback />}>
+                <DocumentEditor stage={stage} readOnly={false} />
+              </Suspense>
+            )
           ) : stage?.status === "running" ? (
             <RunningStageCard
               kind={stage.kind}
@@ -570,20 +573,6 @@ export default function JobDetailPage() {
         </div>
       </div>
 
-      {/* ============================================================
-          Bottom drawer — editor slides up when review is ready.
-          code_gen renders its handoff panel inline on the page, so
-          the slide-up drawer is suppressed for that stage only.
-         ============================================================ */}
-      {hasOutput && stage && !isApproved && stage.kind !== "code_gen" && (
-        <BottomDrawer
-          open={drawerOpen}
-          onToggle={() => setDrawerOpen((v) => !v)}
-          stage={stage}
-          readOnly={isApproved}
-          isReview={isReview}
-        />
-      )}
     </div>
   );
 }
@@ -1073,163 +1062,6 @@ function Hero({
 }
 
 
-// =======================================================================
-//  Bottom drawer — editor slides up when review is ready
-// =======================================================================
-
-function BottomDrawer({
-  open,
-  onToggle,
-  stage,
-  readOnly,
-  isReview,
-}: {
-  open: boolean;
-  onToggle: () => void;
-  stage: StageDetail;
-  readOnly: boolean;
-  isReview: boolean;
-}) {
-  const stageLabel =
-    stage.kind === "sdd" ? "ASDD"
-    : stage.kind === "test_cases" ? "Test Cases"
-    : stage.kind === "code_gen" ? "Code"
-    : "ADD";
-
-  // Tally gaps + placeholders across the whole document for the health badge.
-  const docHealth = useMemo(() => {
-    const json = stage.output?.content_json ?? {};
-    let gaps = 0, placeholders = 0;
-    for (const val of Object.values(json)) {
-      if (typeof val !== "string") continue;
-      const c = countSectionIssues(val);
-      gaps += c.gaps;
-      placeholders += c.placeholders;
-    }
-    return { gaps, placeholders };
-  }, [stage.output?.id, stage.output?.version]);
-
-  return (
-    <>
-      {/* Open handle — pinned to the bottom-center of the viewport when
-          the drawer is closed. The eye-catching "Review" CTA doubles as
-          the trigger. Hidden while the drawer is open so it doesn't
-          float over the content. */}
-      {!open && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-4">
-          <button
-            type="button"
-            onClick={onToggle}
-            className={`pointer-events-auto inline-flex items-center gap-2.5 rounded-full px-5 py-2.5 text-xs font-bold uppercase tracking-wider shadow-2xl transition-all hover:scale-[1.02] active:scale-[0.98] ${
-              isReview
-                ? "bg-uipath-orange text-white hover:bg-uipath-orangeDark shadow-uipath-orange/30"
-                : readOnly
-                  ? "border border-uipath-line bg-white text-uipath-slate hover:bg-uipath-cloud"
-                  : "border border-uipath-line bg-white text-uipath-slate hover:bg-uipath-cloud"
-            }`}
-          >
-            {/* Icon */}
-            {isReview ? (
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 shrink-0" aria-hidden>
-                <path d="M2.695 14.763l-1.262 3.154a.5.5 0 00.65.65l3.155-1.262a4 4 0 001.343-.885L17.5 5.5a2.121 2.121 0 00-3-3L3.58 13.42a4 4 0 00-.885 1.343z" />
-              </svg>
-            ) : (
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 shrink-0" aria-hidden>
-                <path d="M10 12.5a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" />
-                <path fillRule="evenodd" d="M.664 10.59a1.651 1.651 0 010-1.186A10.004 10.004 0 0110 3c4.257 0 7.893 2.66 9.336 6.41.147.381.146.804 0 1.186A10.004 10.004 0 0110 17c-4.257 0-7.893-2.66-9.336-6.41z" clipRule="evenodd" />
-              </svg>
-            )}
-
-            {/* Label */}
-            <span>
-              {isReview
-                ? `Review / Edit ${stageLabel}`
-                : readOnly
-                  ? `View approved ${stageLabel}`
-                  : `Show ${stageLabel}`}
-            </span>
-
-            {/* Health badges — only shown during review */}
-            {isReview && (
-              <span className="flex items-center gap-1.5 ml-1 pl-2.5 border-l border-white/30">
-                {docHealth.gaps > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold text-white">
-                    <span className="h-1.5 w-1.5 rounded-full bg-red-300 shrink-0" />
-                    {docHealth.gaps} gap{docHealth.gaps !== 1 ? "s" : ""}
-                  </span>
-                )}
-                {docHealth.placeholders > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold text-white">
-                    <span className="h-1.5 w-1.5 rounded-full bg-yellow-300 shrink-0" />
-                    {docHealth.placeholders} TBD
-                  </span>
-                )}
-                {docHealth.gaps === 0 && docHealth.placeholders === 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-semibold text-white">
-                    <span className="h-1.5 w-1.5 rounded-full bg-green-300 shrink-0" />
-                    All clear
-                  </span>
-                )}
-              </span>
-            )}
-          </button>
-        </div>
-      )}
-
-      {/* Drawer sheet */}
-      <div
-        className={`fixed inset-x-0 bottom-0 z-30 transform bg-white border-t border-uipath-line shadow-[0_-12px_40px_-12px_rgba(17,33,61,0.25)] transition-transform duration-300 ease-out ${
-          open ? "translate-y-0" : "translate-y-full"
-        }`}
-        style={{ height: "100vh" }}
-      >
-        {/* Close control — top-right of the sheet so it never overlaps
-            the document content, and a reviewer's eye naturally tracks
-            there for "close this thing." Keyboard Esc would be nice too
-            but for now it's click-only. */}
-        {open && (
-          <button
-            type="button"
-            onClick={onToggle}
-            className="absolute top-4 right-6 z-10 inline-flex items-center gap-2 rounded-full bg-uipath-ink px-4 py-1.5 text-[11px] font-bold uppercase tracking-wider text-white shadow-sm transition hover:bg-uipath-orange"
-            aria-label={`Close ${stageLabel} review / edit`}
-            title={`Close ${stageLabel}`}
-          >
-            <svg
-              viewBox="0 0 20 20"
-              fill="currentColor"
-              className="w-3.5 h-3.5"
-              aria-hidden
-            >
-              <path
-                fillRule="evenodd"
-                d="M4.22 4.22a.75.75 0 011.06 0L10 8.94l4.72-4.72a.75.75 0 111.06 1.06L11.06 10l4.72 4.72a.75.75 0 11-1.06 1.06L10 11.06l-4.72 4.72a.75.75 0 01-1.06-1.06L8.94 10 4.22 5.28a.75.75 0 010-1.06z"
-                clipRule="evenodd"
-              />
-            </svg>
-            Close
-          </button>
-        )}
-
-        <div className="h-full overflow-y-auto">
-          <div className="w-full px-6 pt-14 pb-10">
-            {stage.kind === "code_gen" ? (
-              <StudioHandoffView stage={stage} readOnly={readOnly} />
-            ) : stage.kind === "test_cases" ? (
-              <Suspense fallback={<PanelFallback />}>
-                <TestCaseEditor stage={stage} readOnly={readOnly} />
-              </Suspense>
-            ) : (
-              <Suspense fallback={<PanelFallback />}>
-                <DocumentEditor stage={stage} readOnly={readOnly} />
-              </Suspense>
-            )}
-          </div>
-        </div>
-      </div>
-    </>
-  );
-}
 
 // =======================================================================
 //  Helpers
