@@ -21,6 +21,7 @@ import { formatRelativeTime, formatDuration } from "@/lib/dateFormat";
 // =======================================================================
 
 type JobStatus = Job["status"];
+type JobListHighlight = "all" | "in_progress" | JobStatus;
 
 // Column = stage kind. Order matches the pipeline.
 const COLUMN_ORDER: string[] = ["pdd", "sdd", "test_cases", "code_gen"];
@@ -55,7 +56,7 @@ function currentStageKind(job: Job): string {
 
 type Props = {
   jobs: Job[];
-  highlight: "all" | JobStatus;
+  highlight: JobListHighlight;
   onDelete: (jobId: string) => void | Promise<void>;
   deletingId: string | null;
 };
@@ -165,7 +166,13 @@ export function KanbanBoard({
                   // Dim cards whose JOB STATUS doesn't match the
                   // currently-active KPI chip filter (e.g. "Failed"
                   // dims non-failed cards across every stage column).
-                  const dimmed = highlight !== "all" && highlight !== job.status;
+                  const dimmed =
+                    highlight !== "all" &&
+                    !(
+                      highlight === "in_progress" &&
+                      (job.status === "running" || job.status === "uploaded")
+                    ) &&
+                    highlight !== job.status;
                   return (
                     <KanbanCard
                       key={job.id}

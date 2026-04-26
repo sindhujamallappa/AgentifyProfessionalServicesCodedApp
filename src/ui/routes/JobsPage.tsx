@@ -1,6 +1,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { deleteJob, listJobs, type Job, type StageSummary } from "@/lib/api";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { KanbanBoard } from "@/components/KanbanBoard";
@@ -8,15 +8,54 @@ import { InputTypeIcon } from "@/components/InputTypeIcon";
 import { getStatusMeta, getInputTypeLabel } from "@/lib/statusLabels";
 import { formatRelativeTime } from "@/lib/dateFormat";
 import { confirmDeleteJob } from "@/lib/confirms";
+import {
+  consumeJobDeleteEvents,
+  getPendingJobDeleteIds,
+  markJobDeleteDone,
+  markJobDeleteFailed,
+  markJobDeletePending,
+  subscribeJobDeleteChanges,
+} from "@/lib/pendingJobDeletes";
 
-type Filter = "all" | Job["status"];
+type Filter = "all" | "in_progress" | Job["status"];
+
+function parseFilterParam(value: string | null): Filter {
+  switch (value) {
+    case "in_progress":
+    case "uploaded":
+    case "running":
+    case "awaiting_review":
+    case "approved":
+    case "failed":
+      return value;
+    default:
+      return "all";
+  }
+}
 
 export default function JobsPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlFilter = parseFilterParam(searchParams.get("filter"));
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<Filter>(urlFilter);
   const [query, setQuery] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() =>
+    getPendingJobDeleteIds(),
+  );
+
+  useEffect(() => {
+    setFilter(urlFilter);
+  }, [urlFilter]);
+
+  function updateFilter(next: Filter) {
+    setFilter(next);
+    const nextParams = new URLSearchParams(searchParams);
+    if (next === "all") nextParams.delete("filter");
+    else nextParams.set("filter", next);
+    setSearchParams(nextParams);
+  }
 
   async function handleDelete(jobId: string) {
     const job = jobs?.find((j) => j.id === jobId);
@@ -24,12 +63,15 @@ export default function JobsPage() {
     if (!(await confirmDeleteJob(label))) {
       return;
     }
+    markJobDeletePending(jobId);
     setDeletingId(jobId);
+    setJobs((prev) => (prev ? prev.filter((j) => j.id !== jobId) : prev));
     try {
       await deleteJob(jobId);
-      setJobs((prev) => (prev ? prev.filter((j) => j.id !== jobId) : prev));
+      markJobDeleteDone(jobId);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      markJobDeleteFailed(jobId, label, message);
     } finally {
       setDeletingId(null);
     }
@@ -121,20 +163,47 @@ export default function JobsPage() {
     loadRef.current?.({ force: true });
   };
 
+  useEffect(() => {
+    const syncPendingDeletes = () => {
+      const events = consumeJobDeleteEvents();
+      if (events.completedIds.length > 0) {
+        setJobs((prev) =>
+          prev ? prev.filter((j) => !events.completedIds.includes(j.id)) : prev,
+        );
+      }
+      if (events.failures.length > 0) {
+        const failure = events.failures[events.failures.length - 1]!;
+        setError(`Couldn't delete "${failure.label}": ${failure.message}`);
+        loadRef.current?.({ force: true });
+      }
+      setPendingDeleteIds(getPendingJobDeleteIds());
+    };
+
+    syncPendingDeletes();
+    return subscribeJobDeleteChanges(syncPendingDeletes);
+  }, []);
+
+  const visibleJobs = useMemo(() => {
+    if (!jobs) return null;
+    return jobs.filter((j) => !pendingDeleteIds.has(j.id));
+  }, [jobs, pendingDeleteIds]);
+
   const counts = useMemo(() => {
     const base: Record<Filter, number> = {
       all: 0,
+      in_progress: 0,
       uploaded: 0,
       running: 0,
       awaiting_review: 0,
       approved: 0,
       failed: 0,
     };
-    if (!jobs) return base;
-    base.all = jobs.length;
-    for (const j of jobs) base[j.status] += 1;
+    if (!visibleJobs) return base;
+    base.all = visibleJobs.length;
+    for (const j of visibleJobs) base[j.status] += 1;
+    base.in_progress = base.uploaded + base.running;
     return base;
-  }, [jobs]);
+  }, [visibleJobs]);
 
   // Debounce the search query so each keystroke doesn't re-filter the
   // entire job list. The input still echoes immediately via `query`;
@@ -150,25 +219,28 @@ export default function JobsPage() {
   // keystroke.
   const haystacks = useMemo(() => {
     const m = new Map<string, string>();
-    if (!jobs) return m;
-    for (const j of jobs) {
+    if (!visibleJobs) return m;
+    for (const j of visibleJobs) {
       m.set(
         j.id,
         `${j.project_name || ""} ${j.source_filename || ""} ${j.source_url || ""} ${j.input_type}`.toLowerCase(),
       );
     }
     return m;
-  }, [jobs]);
+  }, [visibleJobs]);
 
   const filtered = useMemo(() => {
-    if (!jobs) return [];
+    if (!visibleJobs) return [];
     const q = debouncedQuery.trim().toLowerCase();
-    return jobs.filter((j) => {
-      if (filter !== "all" && j.status !== filter) return false;
+    return visibleJobs.filter((j) => {
+      if (filter === "in_progress" && j.status !== "running" && j.status !== "uploaded") {
+        return false;
+      }
+      if (filter !== "all" && filter !== "in_progress" && j.status !== filter) return false;
       if (!q) return true;
       return (haystacks.get(j.id) ?? "").includes(q);
     });
-  }, [jobs, filter, debouncedQuery, haystacks]);
+  }, [visibleJobs, filter, debouncedQuery, haystacks]);
 
   return (
     <div className="bg-canvas">
@@ -234,43 +306,36 @@ export default function JobsPage() {
               value={counts.all}
               tone="navy"
               active={filter === "all"}
-              onClick={() => setFilter("all")}
+              onClick={() => updateFilter("all")}
             />
             <KpiChip
-              label="Running"
-              value={counts.running}
+              label="In Progress"
+              value={counts.in_progress}
               tone="orange"
-              pulse={counts.running > 0}
-              active={filter === "running"}
-              onClick={() => setFilter("running")}
+              pulse={counts.in_progress > 0}
+              active={filter === "in_progress"}
+              onClick={() => updateFilter("in_progress")}
             />
             <KpiChip
               label="Review"
               value={counts.awaiting_review}
               tone="orange"
               active={filter === "awaiting_review"}
-              onClick={() => setFilter("awaiting_review")}
+              onClick={() => updateFilter("awaiting_review")}
             />
             <KpiChip
               label="Approved"
               value={counts.approved}
               tone="success"
               active={filter === "approved"}
-              onClick={() => setFilter("approved")}
+              onClick={() => updateFilter("approved")}
             />
             <KpiChip
               label="Failed"
               value={counts.failed}
               tone="danger"
               active={filter === "failed"}
-              onClick={() => setFilter("failed")}
-            />
-            <KpiChip
-              label="Queued"
-              value={counts.uploaded}
-              tone="muted"
-              active={filter === "uploaded"}
-              onClick={() => setFilter("uploaded")}
+              onClick={() => updateFilter("failed")}
             />
           </div>
         </section>

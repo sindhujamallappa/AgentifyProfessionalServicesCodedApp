@@ -168,7 +168,7 @@ export default function HomePage() {
               <h1 className="mt-3 text-3xl xl:text-4xl font-bold text-uipath-ink tracking-tight leading-[1.15]">
                 Turn requirements into{" "}
                 <span className="text-uipath-orange">ready-to-build UiPath automation</span>
-                <br className="hidden sm:block" />—powered by Agentic AI and UiPath Agent Skills.
+                <br className="hidden sm:block" />—powered by UiPath manged Coded App, LLM Gatway and Agents.
               </h1>
               <p className="mt-3 text-sm text-uipath-slate leading-relaxed">
                 From raw inputs to execution-ready outputs—upload a BRD,
@@ -184,10 +184,10 @@ export default function HomePage() {
             {/* Quick value chips */}
             <div className="flex flex-wrap gap-2">
               {[
-                "ADD → ASDD → Test Cases → Code Gen",
-                "Live Agent Streaming",
-                "HITL Review & Rich Editing",
-                "Branded .docx · Excel · Studio ZIP",
+                "ADD → ASDD → Test Cases → Studio Handoff",
+                "Agent-powered Document Generation",
+                "HITL Review & Approval Workflow",
+                "Branded DOCX & Excel Exports",
               ].map((chip) => (
                 <span
                   key={chip}

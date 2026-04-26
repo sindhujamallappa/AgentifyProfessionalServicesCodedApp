@@ -593,42 +593,84 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     return { gaps, placeholders };
   }, [stage.output?.id, stage.output?.version]);
   const allClear = docHealth.gaps === 0 && docHealth.placeholders === 0;
+  const visibleGroups = useMemo(() => {
+    return schema.groups
+      .map((group) => {
+        const visibleKeys = group.keys.filter(
+          (key) =>
+            !DROP_WHEN_EMPTY.has(key) ||
+            (content[key] ?? "").trim().length > 0,
+        );
+        const sectionKeys = visibleKeys.filter((key) => !key.endsWith("_preamble"));
+        let gaps = 0;
+        let placeholders = 0;
+        let completed = 0;
+        for (const key of sectionKeys) {
+          const value = content[key] ?? "";
+          const issues = countSectionIssues(value);
+          gaps += issues.gaps;
+          placeholders += issues.placeholders;
+          if (value.trim().length > 0 && issues.gaps === 0 && issues.placeholders === 0) {
+            completed += 1;
+          }
+        }
+        return { group, visibleKeys, sectionKeys, gaps, placeholders, completed };
+      })
+      .filter((item) => item.visibleKeys.length > 0);
+  }, [schema, content]);
+  const totalSections = visibleGroups.reduce(
+    (sum, item) => sum + item.sectionKeys.length,
+    0,
+  );
+  const completedSections = visibleGroups.reduce(
+    (sum, item) => sum + item.completed,
+    0,
+  );
+  const completionPct =
+    totalSections > 0 ? Math.round((completedSections / totalSections) * 100) : 0;
+  const attentionTotal = docHealth.gaps + docHealth.placeholders;
 
   return (
-    <div className="card p-6">
-      <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
-        <div className="flex items-center gap-3 flex-wrap">
-          <h3 className="text-sm font-semibold uppercase tracking-wider text-uipath-muted">
-            {schema.documentTitle}
-          </h3>
-          {/* Document-health summary — at-a-glance count of unresolved
-              gaps + TBD placeholders before the user dives into editing. */}
-          {allClear ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-uipath-success/10 px-2 py-0.5 text-[10px] font-semibold text-uipath-success">
-              <span className="h-1.5 w-1.5 rounded-full bg-uipath-success" />
-              All clear
-            </span>
-          ) : (
-            <>
-              {docHealth.gaps > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-uipath-danger/10 px-2 py-0.5 text-[10px] font-semibold text-uipath-danger">
-                  <span className="h-1.5 w-1.5 rounded-full bg-uipath-danger" />
-                  {docHealth.gaps} gap{docHealth.gaps !== 1 ? "s" : ""}
+    <div className="rounded-lg border border-line2 bg-gradient-to-br from-uipath-cloud/90 via-surface to-uipath-cloud/50 p-4 shadow-card sm:p-5">
+      <div className="mb-4 overflow-hidden rounded-lg border border-line2 bg-surface/95 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line2 bg-gradient-to-r from-uipath-ink via-uipath-ink to-uipath-navyLight px-5 py-4 text-white">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="truncate text-sm font-semibold uppercase tracking-[0.18em] text-white/90">
+                {schema.documentTitle}
+              </h3>
+              {allClear ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-uipath-success/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-uipath-success" />
+                  All clear
                 </span>
+              ) : (
+                <>
+                  {docHealth.gaps > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-uipath-danger/20 px-2 py-0.5 text-[10px] font-semibold text-red-100">
+                      <span className="h-1.5 w-1.5 rounded-full bg-uipath-danger" />
+                      {docHealth.gaps} gap{docHealth.gaps !== 1 ? "s" : ""}
+                    </span>
+                  )}
+                  {docHealth.placeholders > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-uipath-warning/20 px-2 py-0.5 text-[10px] font-semibold text-amber-100">
+                      <span className="h-1.5 w-1.5 rounded-full bg-uipath-warning" />
+                      {docHealth.placeholders} TBD
+                    </span>
+                  )}
+                </>
               )}
-              {docHealth.placeholders > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-uipath-warning/10 px-2 py-0.5 text-[10px] font-semibold text-uipath-warning">
-                  <span className="h-1.5 w-1.5 rounded-full bg-uipath-warning" />
-                  {docHealth.placeholders} TBD
-                </span>
-              )}
-            </>
-          )}
-        </div>
-        <div className="flex items-center gap-3">
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px] text-white/60">
+              <span>{completedSections}/{totalSections} sections complete</span>
+              <span className="hidden h-1 w-1 rounded-full bg-white/30 sm:inline-block" />
+              <span>{attentionTotal} item{attentionTotal !== 1 ? "s" : ""} need attention</span>
+            </div>
+          </div>
+          <div className="flex items-center gap-3">
           <a
             href={stageDocxUrl(stage.id)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-uipath-ink/20 bg-uipath-cloud/50 px-4 py-2 text-xs font-medium text-uipath-ink transition hover:border-uipath-orange hover:text-uipath-orange"
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:border-uipath-orange hover:text-uipath-orange"
             download
           >
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
@@ -639,18 +681,25 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
           </a>
           <div className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${
             headerStatus === "View mode" || headerStatus === "Preview" || headerStatus === "Read-only (approved)"
-              ? "text-uipath-muted"
-              : headerStatus.startsWith("Saved")
-                ? "text-emerald-600 bg-emerald-50"
+              ? "text-white/65"
+            : headerStatus.startsWith("Saved")
+                ? "text-emerald-100 bg-emerald-400/15"
                 : headerStatus === "Autosaving…"
                   ? "text-uipath-orange animate-pulse"
-                  : "text-uipath-muted"
+                  : "text-white/65"
           }`}>
             {isDirty && !readOnly && (
               <span className="h-1.5 w-1.5 rounded-full bg-uipath-orange animate-pulse shrink-0" title="Unsaved changes" />
             )}
             {headerStatus}
           </div>
+          </div>
+        </div>
+        <div className="h-1 bg-line2">
+          <div
+            className="h-full bg-uipath-orange transition-all duration-500"
+            style={{ width: `${completionPct}%` }}
+          />
         </div>
       </div>
 
@@ -660,22 +709,82 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
         </div>
       )}
 
-      <div className="space-y-8">
-          {schema.groups.map((group) => {
-            const visibleKeys = group.keys.filter(
-              (key) =>
-                !DROP_WHEN_EMPTY.has(key) ||
-                (content[key] ?? "").trim().length > 0,
-            );
-            if (visibleKeys.length === 0) return null;
+      <div className="grid gap-4 xl:grid-cols-[240px_minmax(0,1fr)]">
+        <aside className="xl:sticky xl:top-24 xl:self-start">
+          <div className="rounded-lg border border-line2 bg-surface/95 p-3 shadow-sm">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-uipath-muted">
+                Section Index
+              </span>
+              <span className="rounded-full bg-uipath-cloud px-2 py-0.5 text-[10px] font-semibold text-uipath-muted">
+                {visibleGroups.length}
+              </span>
+            </div>
+            <nav className="space-y-1">
+              {visibleGroups.map(({ group, gaps, placeholders }) => {
+                const groupNum = displayGroupNums[group.title];
+                const issueCount = gaps + placeholders;
+                return (
+                  <a
+                    key={group.title}
+                    href={`#${documentGroupId(group.title)}`}
+                    className="group flex items-center gap-2 rounded-md px-2 py-2 text-xs text-uipath-muted transition hover:bg-uipath-orangeSoft/40 hover:text-uipath-ink"
+                  >
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-uipath-cloud text-[10px] font-bold text-uipath-orange group-hover:bg-uipath-orange group-hover:text-white">
+                      {groupNum ?? "-"}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate font-semibold">{group.title}</span>
+                    {issueCount > 0 && (
+                      <span className="rounded-full bg-uipath-warning/15 px-1.5 py-0.5 text-[9px] font-bold text-uipath-warning">
+                        {issueCount}
+                      </span>
+                    )}
+                  </a>
+                );
+              })}
+            </nav>
+          </div>
+        </aside>
+
+        <div className="min-w-0 space-y-6">
+          {visibleGroups.map(({ group, visibleKeys, gaps, placeholders, completed, sectionKeys }) => {
             return (
-            <section key={group.title}>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-uipath-orange border-b border-uipath-line pb-1 mb-3">
-                {displayGroupNums[group.title] != null && (
-                  <span className="mr-1.5 text-uipath-orange/70">{displayGroupNums[group.title]}.</span>
-                )}
-                {group.title}
-              </h4>
+            <section
+              key={group.title}
+              id={documentGroupId(group.title)}
+              className="scroll-mt-28"
+            >
+              <div className="mb-3 overflow-hidden rounded-lg border border-line2 bg-surface shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-l-uipath-orange px-4 py-3">
+                  <div className="min-w-0">
+                    <h4 className="truncate text-xs font-bold uppercase tracking-[0.18em] text-uipath-muted">
+                      {displayGroupNums[group.title] != null && (
+                        <span className="mr-1.5 text-uipath-orange">{displayGroupNums[group.title]}.</span>
+                      )}
+                      {group.title}
+                    </h4>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-uipath-muted/80">
+                      <span>{completed}/{sectionKeys.length} complete</span>
+                      {(gaps > 0 || placeholders > 0) && (
+                        <>
+                          {gaps > 0 && <span>{gaps} gap{gaps !== 1 ? "s" : ""}</span>}
+                          {placeholders > 0 && <span>{placeholders} TBD</span>}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="h-2 w-28 overflow-hidden rounded-full bg-uipath-cloud">
+                    <div
+                      className="h-full rounded-full bg-uipath-orange"
+                      style={{
+                        width: sectionKeys.length
+                          ? `${Math.round((completed / sectionKeys.length) * 100)}%`
+                          : "0%",
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
               {/* Group-level intro paragraph (H1 text before first H2) */}
               {group.introKey && (content[group.introKey] ?? "").trim().length > 0 && (() => {
                 const introKey = group.introKey!;
@@ -684,8 +793,8 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                 const introSaving = sectionSaving.has(introKey);
                 const introSavedAt = sectionSavedAt[introKey];
                 return (
-                  <div className="mb-3 rounded-md border border-uipath-line bg-surface border-l-2 border-l-uipath-orange/30">
-                    <div className="flex items-center justify-between px-4 py-1.5 border-b border-uipath-line/40">
+                  <div className="mb-4 overflow-hidden rounded-lg border border-line2 bg-surface shadow-sm">
+                    <div className="flex items-center justify-between border-l-4 border-l-uipath-orange/40 border-b border-line2 bg-uipath-cloud/30 px-4 py-2">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted/70">
                         Section Overview
                       </span>
@@ -713,7 +822,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                         )}
                       </div>
                     </div>
-                    <div className="px-4 py-3">
+                    <div className="px-5 py-4">
                       {isIntroEditing ? (
                         <SectionEditor
                           value={editingDraft}
@@ -775,9 +884,9 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                         </div>
                       )}
 
-                      <div className="rounded-md border border-uipath-line bg-surface">
+                      <div className="overflow-hidden rounded-lg border border-line2 bg-surface shadow-sm">
                         {/* ── Card header ── */}
-                        <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-uipath-line">
+                        <div className="flex items-center justify-between gap-3 border-b border-line2 bg-gradient-to-r from-uipath-cloud/45 to-transparent px-4 py-3">
                           <div className="flex items-center gap-2 min-w-0 flex-1">
                             <button
                               type="button"
@@ -794,7 +903,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                               >
                                 <path fillRule="evenodd" d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z" clipRule="evenodd" />
                               </svg>
-                              <span className="text-xs font-semibold uppercase tracking-wider text-uipath-muted truncate">
+                              <span className="text-xs font-semibold uppercase tracking-[0.14em] text-uipath-muted truncate">
                                 {secNum && (
                                   <span className="mr-1.5 text-[11px] font-bold text-uipath-orange not-uppercase font-mono">
                                     {secNum}
@@ -836,8 +945,8 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                           <>
                             {/* ── Preamble intro sub-section ── */}
                             {preambleKey && (
-                              <div className="border-b border-uipath-line bg-uipath-cloud/20">
-                                <div className="flex items-center justify-between px-4 py-1.5">
+                              <div className="border-b border-line2 bg-uipath-cloud/20">
+                                <div className="flex items-center justify-between px-5 py-2">
                                   <span className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted/70">
                                     Introduction
                                   </span>
@@ -859,7 +968,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                                     )}
                                   </div>
                                 </div>
-                                <div className="px-4 pb-3">
+                                <div className="px-5 pb-4">
                                   {isPreambleEditing ? (
                                     <SectionEditor
                                       value={editingDraft}
@@ -878,7 +987,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                             )}
 
                             {/* ── Main section content ── */}
-                            <div className="p-4">
+                            <div className="px-5 py-6">
                               {isEditing ? (
                                 <SectionEditor
                                   value={editingDraft}
@@ -886,7 +995,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                                   height={360}
                                 />
                               ) : (
-                                <div className="prose prose-sm dark:prose-invert max-w-none streamdown-live">
+                                <div className="prose prose-sm dark:prose-invert max-w-none prose-headings:text-uipath-ink prose-p:leading-7 prose-li:my-1 prose-ul:my-3 streamdown-live">
                                   <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>
                                     {rewriteImageUrlsForRender(resolvedBody)}
                                   </Streamdown>
@@ -903,6 +1012,8 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
             </section>
             );
           })}
+        </div>
+
       </div>
     </div>
   );
@@ -918,4 +1029,8 @@ function normalize(
     out[key] = typeof v === "string" ? v : v == null ? "" : JSON.stringify(v);
   }
   return out;
+}
+
+function documentGroupId(title: string): string {
+  return `doc-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
 }

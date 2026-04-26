@@ -28,6 +28,11 @@ import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { getInputTypeLabel } from "@/lib/statusLabels";
 import { formatDuration } from "@/lib/dateFormat";
 import { confirmDeleteJob } from "@/lib/confirms";
+import {
+  markJobDeleteDone,
+  markJobDeleteFailed,
+  markJobDeletePending,
+} from "@/lib/pendingJobDeletes";
 
 // Lazy-load the heavy review/edit surfaces so the JobDetail chunk stays
 // small. None of these are needed for the streaming-while-running view
@@ -340,23 +345,27 @@ export default function JobDetailPage() {
     }
   }, [job, navigate]);
 
-  // Permanently delete this job and its on-disk artifacts. Returns to the
-  // jobs list on success.
+  // Delete can take a while because the backend purges bucket files and
+  // related entity rows. Mark it pending and leave immediately; JobsPage hides
+  // the run while cleanup continues and restores it if deletion fails.
   const onDelete = useCallback(async () => {
     if (!job) return;
     const label = job.project_name || job.source_filename || job.source_url || job.id.slice(0, 8);
     if (!(await confirmDeleteJob(label))) {
       return;
     }
+    const jobIdToDelete = job.id;
     setDeleting(true);
     setError(null);
-    try {
-      await deleteJob(job.id);
-      navigate("/jobs");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setDeleting(false);
-    }
+    markJobDeletePending(jobIdToDelete);
+    navigate("/jobs", { replace: true });
+    void deleteJob(jobIdToDelete)
+      .then(() => markJobDeleteDone(jobIdToDelete))
+      .catch((e) => {
+        const message = e instanceof Error ? e.message : String(e);
+        console.warn("[JobDetailPage] delete failed:", e);
+        markJobDeleteFailed(jobIdToDelete, label, message);
+      });
   }, [job, navigate]);
 
   // Subscribe to the polling job-event stream. This is the page's *only*

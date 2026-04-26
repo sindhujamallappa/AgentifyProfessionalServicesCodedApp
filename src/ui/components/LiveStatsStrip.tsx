@@ -1,5 +1,6 @@
 
 import { useMemo } from "react";
+import { Link } from "react-router-dom";
 import { type Job } from "@/lib/api";
 
 type Counts = {
@@ -24,42 +25,47 @@ function countJobs(jobs: Job[]): Counts {
 export function LiveStatsStrip({ jobs }: { jobs: Job[] | null }) {
   const counts = useMemo(() => (jobs ? countJobs(jobs) : null), [jobs]);
 
-  const items: { label: string; value: number | string; tone: string; pulse?: boolean }[] =
+  const items: { label: string; value: number | string; tone: string; href: string; pulse?: boolean }[] =
     counts === null
       ? [
-          { label: "Total runs", value: "—", tone: "text-uipath-muted" },
-          { label: "In progress", value: "—", tone: "text-uipath-muted" },
-          { label: "Awaiting review", value: "—", tone: "text-uipath-muted" },
-          { label: "Approved", value: "—", tone: "text-uipath-muted" },
-          { label: "Failed", value: "—", tone: "text-uipath-muted" },
+          { label: "Total runs", value: "—", tone: "text-uipath-muted", href: "/jobs" },
+          { label: "In progress", value: "—", tone: "text-uipath-muted", href: "/jobs?filter=in_progress" },
+          { label: "Awaiting review", value: "—", tone: "text-uipath-muted", href: "/jobs?filter=awaiting_review" },
+          { label: "Approved", value: "—", tone: "text-uipath-muted", href: "/jobs?filter=approved" },
+          { label: "Failed", value: "—", tone: "text-uipath-muted", href: "/jobs?filter=failed" },
         ]
       : [
-          { label: "Total runs", value: counts.total, tone: "text-uipath-navy" },
+          { label: "Total runs", value: counts.total, tone: "text-uipath-navy", href: "/jobs" },
           {
             label: "In progress",
             value: counts.running,
             tone: "text-uipath-orange",
+            href: "/jobs?filter=in_progress",
             pulse: counts.running > 0,
           },
           {
             label: "Awaiting review",
             value: counts.review,
             tone: "text-uipath-orange",
+            href: "/jobs?filter=awaiting_review",
           },
-          { label: "Approved", value: counts.approved, tone: "text-uipath-success" },
+          { label: "Approved", value: counts.approved, tone: "text-uipath-success", href: "/jobs?filter=approved" },
           {
             label: "Failed",
             value: counts.failed,
             tone: counts.failed > 0 ? "text-uipath-danger" : "text-uipath-muted",
+            href: "/jobs?filter=failed",
           },
         ];
 
   return (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
       {items.map((it) => (
-        <div
+        <Link
           key={it.label}
-          className="rounded-xl border border-uipath-line bg-white/80 px-3 py-2 shadow-sm backdrop-blur"
+          to={it.href}
+          className="rounded-xl border border-uipath-line bg-white/80 px-3 py-2 shadow-sm backdrop-blur transition hover:-translate-y-0.5 hover:border-uipath-orange/60 hover:shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-uipath-orange"
+          aria-label={`View ${it.label.toLowerCase()} jobs`}
         >
           <div className="flex items-center gap-1.5">
             {it.pulse && (
@@ -75,7 +81,7 @@ export function LiveStatsStrip({ jobs }: { jobs: Job[] | null }) {
           <div className="mt-1 text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
             {it.label}
           </div>
-        </div>
+        </Link>
       ))}
     </div>
   );
