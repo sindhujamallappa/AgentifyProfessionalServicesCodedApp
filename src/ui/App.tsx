@@ -81,7 +81,7 @@ export function App() {
           </Suspense>
         </main>
         <footer className="border-t border-line2 py-4 text-center text-xs text-uipath-muted">
-          Agentify Professional Services · ADD → ASDD → Test Cases → Code Gen · Powered by UiPath
+          Agentify Delivery lifecycle · ADD → ASDD → Test Cases → Studio Handoff · Powered by UiPath
         </footer>
         <ConfirmDialogHost />
       </div>

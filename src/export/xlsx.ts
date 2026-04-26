@@ -77,7 +77,7 @@ async function loadTemplateWorkbook(): Promise<ExcelJS.Workbook> {
 function fillUatTestCasesSheet(ws: ExcelJS.Worksheet, input: BuildTestXlsxInput): void {
   // Header metadata — reference template has literals in B1..B4.
   ws.getCell('B1').value = input.processName || 'TBD';
-  ws.getCell('B2').value = 'Agentify Professional Services';
+  ws.getCell('B2').value = 'Agentify Delivery lifecycle';
   ws.getCell('B3').value = 'TBD';
   ws.getCell('B4').value = 'TBD';
 

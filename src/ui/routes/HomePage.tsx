@@ -163,7 +163,7 @@ export default function HomePage() {
                   <span className="absolute inset-0 animate-ping rounded-full bg-uipath-orange opacity-70" />
                   <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-uipath-orange" />
                 </span>
-                Agentify Professional Services · Live
+                Agentify Delivery lifecycle · Live
               </span>
               <h1 className="mt-3 text-3xl xl:text-4xl font-bold text-uipath-ink tracking-tight leading-[1.15]">
                 Turn requirements into{" "}
@@ -257,7 +257,7 @@ export default function HomePage() {
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-uipath-orange" />
               </span>
               <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-white/80">
-                Agentic Delivery Lifecycle
+                Agentify Delivery lifecycle
               </h3>
             </div>
             <span className="text-[11px] font-medium text-uipath-orange">

@@ -10,7 +10,7 @@ export function Logo({ className = "" }: { className?: string }) {
       <div className="hidden h-7 w-px bg-white/25 md:block" />
       <div className="hidden leading-tight md:block">
         <div className="text-[15px] font-semibold text-white">
-          Agentify Professional Services
+          Agentify Delivery lifecycle
         </div>
         <div className="text-[10px] uppercase tracking-[0.18em] text-uipath-orange">
           Delivery Framework
