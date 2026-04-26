@@ -684,7 +684,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                 const introSaving = sectionSaving.has(introKey);
                 const introSavedAt = sectionSavedAt[introKey];
                 return (
-                  <div className="mb-3 rounded-md border border-uipath-line bg-uipath-surface border-l-2 border-l-uipath-orange/30">
+                  <div className="mb-3 rounded-md border border-uipath-line bg-surface border-l-2 border-l-uipath-orange/30">
                     <div className="flex items-center justify-between px-4 py-1.5 border-b border-uipath-line/40">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted/70">
                         Section Overview
@@ -775,7 +775,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                         </div>
                       )}
 
-                      <div className="rounded-md border border-uipath-line bg-uipath-surface">
+                      <div className="rounded-md border border-uipath-line bg-surface">
                         {/* ── Card header ── */}
                         <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-uipath-line">
                           <div className="flex items-center gap-2 min-w-0 flex-1">

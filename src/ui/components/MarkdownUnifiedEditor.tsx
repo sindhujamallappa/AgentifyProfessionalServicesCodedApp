@@ -225,7 +225,7 @@ export function MarkdownUnifiedEditor({
         <div
           ref={previewScrollerRef}
           onScroll={syncFromPreview}
-          className="min-w-0 overflow-y-auto bg-uipath-surface px-6 py-4 prose prose-sm dark:prose-invert max-w-none streamdown-live"
+          className="min-w-0 overflow-y-auto bg-surface px-6 py-4 prose prose-sm dark:prose-invert max-w-none streamdown-live"
           style={{ width: `${100 - splitPct}%`, height }}
         >
           <Streamdown

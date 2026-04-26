@@ -27,12 +27,12 @@ const COLUMN_ORDER: string[] = ["pdd", "sdd", "test_cases", "code_gen"];
 
 const COLUMN_META: Record<
   string,
-  { label: string; accent: string; short: string }
+  { label: string; accent: string; short: string; sublabel: string }
 > = {
-  pdd: { label: "Agent Design Document Generation", accent: "bg-uipath-navy", short: "ADD" },
-  sdd: { label: "Agent Solution Design Document Generation", accent: "bg-uipath-orange", short: "ASDD" },
-  test_cases: { label: "Test Case Generation", accent: "bg-uipath-success", short: "TEST" },
-  code_gen: { label: "UiPath Code Generation", accent: "bg-uipath-ink", short: "CODE" },
+  pdd: { label: "ADD", accent: "bg-uipath-navy", short: "ADD", sublabel: "Design draft" },
+  sdd: { label: "ASDD", accent: "bg-uipath-orange", short: "ASDD", sublabel: "Solution design" },
+  test_cases: { label: "Test Cases", accent: "bg-uipath-success", short: "TEST", sublabel: "Validation" },
+  code_gen: { label: "Code Gen", accent: "bg-uipath-ink", short: "CODE", sublabel: "Studio handoff" },
 };
 
 // Cap per column to keep DOM size bounded. Without this, an idle
@@ -135,10 +135,10 @@ export function KanbanBoard({
   return (
     <div className="relative">
       {/* Grid with equal columns — 1 stacked on mobile, 2 on small
-          screens, all 5 side-by-side on lg+ so the board always fits
+          screens, all 4 side-by-side on lg+ so the board always fits
           the viewport without horizontal scroll. min-w-0 on columns
           lets titles truncate instead of pushing out. */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {COLUMN_ORDER.map((kind) => {
           const items = grouped[kind] ?? [];
           const hiddenCount =
@@ -153,6 +153,7 @@ export function KanbanBoard({
               key={kind}
               kind={kind}
               label={COLUMN_META[kind].label}
+              sublabel={COLUMN_META[kind].sublabel}
               accent={COLUMN_META[kind].accent}
               count={items.length}
               hiddenCount={hiddenCount}
@@ -202,6 +203,7 @@ export function KanbanBoard({
 function KanbanColumn({
   kind,
   label,
+  sublabel,
   accent,
   count,
   hiddenCount,
@@ -209,6 +211,7 @@ function KanbanColumn({
 }: {
   kind: string;
   label: string;
+  sublabel: string;
   accent: string;
   count: number;
   hiddenCount: number;
@@ -228,25 +231,30 @@ function KanbanColumn({
   return (
     <section
       aria-label={label}
-      className="min-w-0 flex flex-col rounded-xl border border-uipath-line bg-uipath-surface"
+      className="min-w-0 flex flex-col overflow-hidden rounded-lg border border-line2 bg-surface shadow-sm"
     >
-      <div className={`h-1 rounded-t-xl ${accent}`} aria-hidden />
-      <header className="flex items-center justify-between gap-2 px-2.5 py-2 border-b border-uipath-line bg-uipath-surface/95 z-10">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className={`w-1.5 h-1.5 shrink-0 rounded-full ${accent}`} aria-hidden />
-          <span className="text-[10px] font-bold uppercase tracking-wider text-uipath-ink truncate">
-            {label}
-          </span>
+      <div className={`h-1 ${accent}`} aria-hidden />
+      <header className="z-10 flex items-center justify-between gap-2 border-b border-line2 bg-surface px-3 py-2.5">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${accent}`} aria-hidden />
+            <span className="truncate text-xs font-bold uppercase tracking-wider text-uipath-ink">
+              {label}
+            </span>
+          </div>
+          <div className="mt-0.5 truncate text-[10px] text-uipath-muted">
+            {sublabel}
+          </div>
         </div>
         <span
-          className={`tabular-nums text-[11px] font-semibold text-uipath-muted shrink-0 ${
+          className={`shrink-0 rounded-md border border-line2 bg-canvas px-2 py-0.5 text-[11px] font-semibold tabular-nums text-uipath-muted ${
             bumping ? "animate-count-bump inline-block" : ""
           }`}
         >
           {count}
         </span>
       </header>
-      <div className="flex-1 overflow-y-auto p-1.5 space-y-1.5 min-h-[200px] max-h-[calc(100vh-220px)]">
+      <div className="min-h-[240px] flex-1 space-y-2 overflow-y-auto p-2 max-h-[calc(100vh-240px)]">
         {children}
         {hiddenCount > 0 && (
           <div className="text-center text-[11px] text-uipath-muted py-1">
@@ -293,7 +301,7 @@ function KanbanCard({
       ref={ref}
       onMouseEnter={handleEnter}
       onMouseLeave={onUnhover}
-      className={`group relative animate-kanban-card-in rounded-lg border border-uipath-line bg-white hover:shadow-card transition-all hover:-translate-y-0.5 overflow-hidden ${
+      className={`group relative animate-kanban-card-in overflow-hidden rounded-lg border border-line2 bg-surface transition-all hover:-translate-y-0.5 hover:border-uipath-orange/50 hover:shadow-card ${
         dimmed ? "opacity-50" : "opacity-100"
       }`}
     >
@@ -307,7 +315,7 @@ function KanbanCard({
       )}
       <Link
         to={`/jobs/${job.id}`}
-        className="block px-2.5 pt-2 pb-2 focus:outline-none focus:ring-2 focus:ring-uipath-orange/40 rounded-lg"
+        className="block rounded-lg px-2.5 pb-2 pt-2 focus:outline-none focus:ring-2 focus:ring-uipath-orange/40"
       >
         <div className="flex items-start gap-2 min-w-0">
           <InputTypeIcon type={job.input_type} size="sm" />

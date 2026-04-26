@@ -13,7 +13,6 @@ import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { SectionEditor } from "./SectionEditor";
 import { IssueBadge } from "./IssueBadge";
 import { JobImage } from "./JobImage";
-import { StageRunStats } from "./StageRunStats";
 
 const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
 
@@ -206,6 +205,9 @@ type Props = {
   readOnly?: boolean;
 };
 
+type CaseCategoryFilter = "All" | "Functional" | "NFR";
+type CaseTypeFilter = "All" | "Positive" | "Negative";
+
 export function TestCaseEditor({ stage, readOnly = false }: Props) {
   const [payload, setPayload] = useState<TestPayload>(() =>
     normalize(stage.output?.content_json),
@@ -215,7 +217,10 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
   const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expandedCase, setExpandedCase] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"All" | "Functional" | "NFR">("All");
+  const [categoryFilter, setCategoryFilter] =
+    useState<CaseCategoryFilter>("All");
+  const [typeFilter, setTypeFilter] = useState<CaseTypeFilter>("All");
+  const [caseQuery, setCaseQuery] = useState("");
 
   // Per-UAT-field edit state — mirrors the per-section flow in DocumentEditor.
   // Only one field is in edit mode at a time; everything else stays as
@@ -230,6 +235,7 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
 
   const dirtyRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<TestPayload | null>(null);
   const uatSectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Re-sync from props whenever a fresh stage output arrives, unless the
@@ -243,6 +249,7 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
   function scheduleSave(next: TestPayload) {
     if (readOnly) return;
     dirtyRef.current = true;
+    pendingSaveRef.current = next;
     setPayload(next);
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
@@ -261,12 +268,24 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
         next as unknown as Record<string, unknown>,
       );
       dirtyRef.current = false;
+      if (pendingSaveRef.current === next) {
+        pendingSaveRef.current = null;
+      }
       setSavedAt(new Date());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
+  }
+
+  async function saveCasesNow() {
+    if (readOnly) return;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    await doSave(pendingSaveRef.current ?? payload);
   }
 
   function updateCase(idx: number, patch: Partial<TestCase>) {
@@ -393,13 +412,27 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
   }
 
   const filteredCases = useMemo(() => {
-    if (filter === "All") return payload.test_cases;
-    return payload.test_cases.filter((c) =>
-      filter === "Functional"
-        ? c.category.toLowerCase().startsWith("func")
-        : !c.category.toLowerCase().startsWith("func"),
-    );
-  }, [payload.test_cases, filter]);
+    const q = caseQuery.trim().toLowerCase();
+    return payload.test_cases.filter((c) => {
+      const isFunctional = c.category.toLowerCase().startsWith("func");
+      if (categoryFilter === "Functional" && !isFunctional) return false;
+      if (categoryFilter === "NFR" && isFunctional) return false;
+      if (typeFilter !== "All" && c.type !== typeFilter) return false;
+      if (!q) return true;
+      return [
+        c.case_id,
+        c.type,
+        c.category,
+        c.source_section,
+        c.requirement,
+        c.additional_details,
+        c.expected_result,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [payload.test_cases, categoryFilter, typeFilter, caseQuery]);
 
   const counts = useMemo(() => {
     let pos = 0, neg = 0, fn = 0, nfr = 0;
@@ -443,8 +476,6 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
         </div>
       </div>
 
-      <StageRunStats stage={stage} className="mb-4" />
-
       {error && (
         <div className="mb-3 rounded-md border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
           {error}
@@ -478,53 +509,89 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
       </div>
 
       {activeTab === "cases" ? (
-        <div>
-          {/* Filter chips + add button */}
-          <div className="mb-4 flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2">
-              {(["All", "Functional", "NFR"] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setFilter(f)}
-                  className={`rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-wider transition ${
-                    filter === f
-                      ? "border-uipath-orange bg-uipath-orange/10 text-uipath-orange"
-                      : "border-uipath-line text-uipath-muted hover:text-uipath-ink"
-                  }`}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
+        <div className="space-y-4">
+          <div className="rounded-lg border border-line2 bg-canvas p-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="relative min-w-[240px] flex-1">
+                <SearchIcon />
+                <input
+                  value={caseQuery}
+                  onChange={(e) => setCaseQuery(e.target.value)}
+                  placeholder="Search cases, requirements, source..."
+                  className="w-full rounded-md border border-line2 bg-surface px-9 py-2 text-sm text-uipath-ink placeholder:text-uipath-muted focus:border-uipath-orange focus:outline-none"
+                />
+                {caseQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setCaseQuery("")}
+                    className="absolute right-2 top-2 rounded px-1.5 py-0.5 text-[10px] font-semibold text-uipath-muted hover:bg-uipath-line/60 hover:text-uipath-ink"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <SegmentedFilter
+                label="Category"
+                value={categoryFilter}
+                options={["All", "Functional", "NFR"]}
+                onChange={setCategoryFilter}
+              />
+              <SegmentedFilter
+                label="Type"
+                value={typeFilter}
+                options={["All", "Positive", "Negative"]}
+                onChange={setTypeFilter}
+              />
+
+              <div className="ml-auto text-[11px] text-uipath-muted tabular-nums">
+                {filteredCases.length} of {payload.test_cases.length}
+              </div>
+
             {!readOnly && (
               <button
                 type="button"
                 onClick={addCase}
-                className="rounded-md border border-uipath-line bg-white px-3 py-1.5 text-xs font-semibold text-uipath-ink hover:border-uipath-orange hover:text-uipath-orange transition"
+                className="rounded-md border border-uipath-line bg-white px-3 py-2 text-xs font-semibold text-uipath-ink transition hover:border-uipath-orange hover:text-uipath-orange"
               >
                 + Add test case
               </button>
             )}
+            </div>
           </div>
 
           {filteredCases.length === 0 ? (
             <div className="rounded-md border border-dashed border-uipath-line p-6 text-center text-sm text-uipath-muted">
-              No test cases yet.
+              No test cases match this view.
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="overflow-x-auto rounded-lg border border-line2 bg-surface shadow-sm">
+              <div className="min-w-[1120px]">
+                <div className="grid grid-cols-[92px_114px_126px_132px_minmax(300px,1fr)_minmax(240px,0.85fr)_96px] border-b border-line2 bg-canvas px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-uipath-muted">
+                  <div>ID</div>
+                  <div>Type</div>
+                  <div>Category</div>
+                  <div>Source</div>
+                  <div>Requirement</div>
+                  <div>Expected Result</div>
+                  <div className="text-right">Actions</div>
+                </div>
+
               {filteredCases.map((c) => {
                 // Find the index in the *unfiltered* list so updates
                 // and deletes target the canonical position.
                 const idx = payload.test_cases.indexOf(c);
                 const isExpanded = expandedCase === c.case_id;
+                const source = caseSourceLabel(c);
+                const rowAccent =
+                  c.type === "Negative"
+                    ? "border-l-uipath-danger"
+                    : "border-l-uipath-success";
                 return (
                   <div
                     key={c.case_id}
-                    className="rounded-lg border border-uipath-line bg-white shadow-sm overflow-hidden"
+                    className={`border-b border-line2 border-l-4 ${rowAccent} last:border-b-0`}
                   >
-                    {/* Compact header row — clicking anywhere toggles edit */}
                     <div
                       role="button"
                       tabIndex={0}
@@ -537,122 +604,185 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
                           setExpandedCase(isExpanded ? null : c.case_id);
                         }
                       }}
-                      className="flex items-center justify-between gap-3 px-4 py-2 border-b border-uipath-line bg-uipath-orangeSoft/30 cursor-pointer hover:bg-uipath-orangeSoft/50 transition"
+                      className={`grid cursor-pointer grid-cols-[92px_114px_126px_132px_minmax(300px,1fr)_minmax(240px,0.85fr)_96px] items-center px-3 py-2.5 text-sm transition ${
+                        isExpanded
+                          ? "bg-uipath-orangeSoft/40"
+                          : "bg-surface hover:bg-canvas"
+                      }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="text-xs font-bold tabular-nums text-uipath-ink">
+                      <div className="flex items-center gap-2">
+                        <ChevronIcon open={isExpanded} />
+                        <span className="font-bold tabular-nums text-uipath-ink">
                           {c.case_id}
                         </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
-                            c.type === "Negative"
-                              ? "bg-uipath-danger/10 text-uipath-danger"
-                              : "bg-uipath-success/10 text-uipath-success"
-                          }`}
-                        >
-                          {c.type}
-                        </span>
-                        <span className="rounded-full border border-uipath-line bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
-                          {c.category}
-                        </span>
-                        <span className="text-xs text-uipath-slate truncate min-w-0">
-                          {c.requirement || "(no requirement)"}
-                        </span>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
+                      <div>
+                        <CaseTypeBadge type={c.type} />
+                      </div>
+                      <div>
+                        <CaseCategoryBadge category={c.category} />
+                      </div>
+                      <div>
+                        <SourceChip value={source} />
+                      </div>
+                      <div className="truncate pr-4 text-uipath-ink">
+                        {c.requirement || "(no requirement)"}
+                      </div>
+                      <div className="truncate pr-4 text-xs text-uipath-slate">
+                        {c.expected_result || "Not specified"}
+                      </div>
+                      <div className="flex justify-end gap-1">
+                        <IconButton
+                          label={isExpanded ? "Collapse" : "Edit case"}
+                          title={isExpanded ? "Collapse" : "Edit case"}
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             setExpandedCase(isExpanded ? null : c.case_id);
                           }}
-                          className="text-[11px] font-semibold uppercase tracking-wider text-uipath-orange hover:text-uipath-orangeDark"
                         >
-                          {isExpanded ? "Collapse" : "Edit"}
-                        </button>
+                          <EditIcon />
+                        </IconButton>
                         {!readOnly && (
-                          <button
+                          <IconButton
+                            danger
+                            label="Delete case"
+                            title="Delete case"
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               removeCase(idx);
                             }}
-                            className="text-[11px] font-semibold uppercase tracking-wider text-uipath-danger hover:opacity-80"
                           >
-                            Delete
-                          </button>
+                            <TrashIcon />
+                          </IconButton>
                         )}
                       </div>
                     </div>
 
                     {isExpanded && (
-                      <div className="px-4 py-3 space-y-3">
-                        <div className="grid grid-cols-2 gap-3">
-                          <Field label="Type">
-                            <select
-                              value={c.type}
-                              onChange={(e) => updateCase(idx, { type: e.target.value })}
-                              disabled={readOnly}
-                              className="input"
-                            >
-                              <option value="Positive">Positive</option>
-                              <option value="Negative">Negative</option>
-                            </select>
-                          </Field>
-                          <Field label="Category">
-                            <select
-                              value={c.category}
-                              onChange={(e) => updateCase(idx, { category: e.target.value })}
-                              disabled={readOnly}
-                              className="input"
-                            >
-                              <option value="Functional">Functional</option>
-                              <option value="NFR">NFR</option>
-                            </select>
-                          </Field>
+                      <div className="border-t border-line2 bg-canvas/70 px-4 py-4">
+                        <div className="grid gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+                          <aside className="rounded-lg border border-line2 bg-surface p-3">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-uipath-muted">
+                              Case summary
+                            </div>
+                            <div className="mt-2 text-lg font-bold text-uipath-ink">
+                              {c.case_id}
+                            </div>
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <CaseTypeBadge type={c.type} />
+                              <CaseCategoryBadge category={c.category} />
+                              <SourceChip value={source} />
+                            </div>
+                            <div className="mt-3 border-t border-line2 pt-3 text-[11px] leading-relaxed text-uipath-muted">
+                              <div className="font-semibold uppercase tracking-wider">
+                                Requirement
+                              </div>
+                              <div className="mt-1 line-clamp-4">
+                                {c.requirement || "Not specified"}
+                              </div>
+                            </div>
+                          </aside>
+
+                          <div className="space-y-3">
+                            <div className="grid grid-cols-2 gap-3">
+                              <Field label="Type">
+                                <select
+                                  value={c.type}
+                                  onChange={(e) => updateCase(idx, { type: e.target.value })}
+                                  disabled={readOnly}
+                                  className="input"
+                                >
+                                  <option value="Positive">Positive</option>
+                                  <option value="Negative">Negative</option>
+                                </select>
+                              </Field>
+                              <Field label="Category">
+                                <select
+                                  value={c.category}
+                                  onChange={(e) => updateCase(idx, { category: e.target.value })}
+                                  disabled={readOnly}
+                                  className="input"
+                                >
+                                  <option value="Functional">Functional</option>
+                                  <option value="NFR">NFR</option>
+                                </select>
+                              </Field>
+                            </div>
+                            <Field label="Source Section">
+                              <input
+                                type="text"
+                                value={c.source_section}
+                                onChange={(e) => updateCase(idx, { source_section: e.target.value })}
+                                readOnly={readOnly}
+                                className="input"
+                                placeholder="functional_requirements or FR01"
+                              />
+                            </Field>
+                            <Field label="Requirement">
+                              <textarea
+                                value={c.requirement}
+                                onChange={(e) => updateCase(idx, { requirement: e.target.value })}
+                                readOnly={readOnly}
+                                rows={2}
+                                className="input"
+                              />
+                            </Field>
+                            <Field label="Additional Testing Details">
+                              <textarea
+                                value={c.additional_details}
+                                onChange={(e) => updateCase(idx, { additional_details: e.target.value })}
+                                readOnly={readOnly}
+                                rows={2}
+                                className="input"
+                              />
+                            </Field>
+                            <Field label="Expected Result">
+                              <textarea
+                                value={c.expected_result}
+                                onChange={(e) => updateCase(idx, { expected_result: e.target.value })}
+                                readOnly={readOnly}
+                                rows={3}
+                                className="input"
+                              />
+                            </Field>
+                            <div className="flex items-center justify-between gap-3 border-t border-line2 pt-3">
+                              <span className="text-[11px] text-uipath-muted">
+                                {saving
+                                  ? "Saving..."
+                                  : savedAt
+                                    ? `Saved ${savedAt.toLocaleTimeString()}`
+                                    : "Autosave enabled"}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedCase(null)}
+                                  className="btn-ghost text-xs"
+                                >
+                                  Done
+                                </button>
+                                {!readOnly && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void saveCasesNow()}
+                                    disabled={saving}
+                                    className="btn-primary text-xs"
+                                  >
+                                    {saving ? "Saving..." : "Save"}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
                         </div>
-                        <Field label="Source Section (ADD/ASDD key)">
-                          <input
-                            type="text"
-                            value={c.source_section}
-                            onChange={(e) => updateCase(idx, { source_section: e.target.value })}
-                            readOnly={readOnly}
-                            className="input"
-                            placeholder="functional_requirements"
-                          />
-                        </Field>
-                        <Field label="Requirement">
-                          <textarea
-                            value={c.requirement}
-                            onChange={(e) => updateCase(idx, { requirement: e.target.value })}
-                            readOnly={readOnly}
-                            rows={2}
-                            className="input"
-                          />
-                        </Field>
-                        <Field label="Additional Testing Details">
-                          <textarea
-                            value={c.additional_details}
-                            onChange={(e) => updateCase(idx, { additional_details: e.target.value })}
-                            readOnly={readOnly}
-                            rows={2}
-                            className="input"
-                          />
-                        </Field>
-                        <Field label="Expected Result">
-                          <textarea
-                            value={c.expected_result}
-                            onChange={(e) => updateCase(idx, { expected_result: e.target.value })}
-                            readOnly={readOnly}
-                            rows={3}
-                            className="input"
-                          />
-                        </Field>
                       </div>
                     )}
                   </div>
                 );
               })}
+              </div>
             </div>
           )}
         </div>
@@ -671,7 +801,7 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
               return (
                 <div
                   key={keyStr}
-                  className="rounded-md border border-uipath-line bg-uipath-surface"
+                  className="rounded-md border border-uipath-line bg-surface"
                 >
                   <div className="flex items-center justify-between gap-3 px-4 py-2 border-b border-uipath-line">
                     <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -778,6 +908,180 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
         </div>
       )}
     </div>
+  );
+}
+
+function SegmentedFilter<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: readonly T[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1 rounded-md border border-line2 bg-surface p-1">
+      <span className="px-1.5 text-[10px] font-bold uppercase tracking-wider text-uipath-muted">
+        {label}
+      </span>
+      {options.map((option) => (
+        <button
+          key={option}
+          type="button"
+          onClick={() => onChange(option)}
+          className={`rounded px-2 py-1 text-[11px] font-semibold uppercase tracking-wider transition ${
+            value === option
+              ? "bg-uipath-orange text-white"
+              : "text-uipath-muted hover:bg-canvas hover:text-uipath-ink"
+          }`}
+        >
+          {option}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function CaseTypeBadge({ type }: { type: string }) {
+  const negative = type === "Negative";
+  return (
+    <span
+      className={`inline-flex max-w-full items-center rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+        negative
+          ? "bg-uipath-danger/10 text-uipath-danger"
+          : "bg-uipath-success/10 text-uipath-success"
+      }`}
+    >
+      {type || "Positive"}
+    </span>
+  );
+}
+
+function CaseCategoryBadge({ category }: { category: string }) {
+  return (
+    <span className="inline-flex max-w-full items-center rounded-md border border-uipath-line bg-white px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
+      <span className="truncate">{category || "Functional"}</span>
+    </span>
+  );
+}
+
+function SourceChip({ value }: { value: string }) {
+  return (
+    <span className="inline-flex max-w-[118px] items-center rounded-md border border-uipath-link/25 bg-uipath-cloud px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-uipath-link">
+      <span className="truncate">{value}</span>
+    </span>
+  );
+}
+
+function caseSourceLabel(c: TestCase): string {
+  const token =
+    c.requirement.match(/\b(?:NFR|FR|BR|REQ)[-\s]?\d+\b/i)?.[0] ??
+    c.source_section.match(/\b(?:NFR|FR|BR|REQ)[-\s]?\d+\b/i)?.[0];
+  if (token) return token.replace(/\s+/g, "").toUpperCase();
+  const source = c.source_section.trim();
+  if (!source) return "Unmapped";
+  return source.replace(/_/g, " ");
+}
+
+function IconButton({
+  label,
+  danger,
+  className = "",
+  children,
+  ...props
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  label: string;
+  danger?: boolean;
+}) {
+  return (
+    <button
+      {...props}
+      aria-label={label}
+      className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition ${
+        danger
+          ? "text-uipath-muted hover:bg-uipath-danger/10 hover:text-uipath-danger"
+          : "text-uipath-muted hover:bg-uipath-orangeSoft hover:text-uipath-orange"
+      } ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function SearchIcon() {
+  return (
+    <svg
+      aria-hidden
+      className="pointer-events-none absolute left-3 top-2.5 text-uipath-muted"
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="11" cy="11" r="7" />
+      <path d="m21 21-4.3-4.3" />
+    </svg>
+  );
+}
+
+function ChevronIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      aria-hidden
+      className={`h-3.5 w-3.5 shrink-0 text-uipath-muted transition ${
+        open ? "rotate-90" : ""
+      }`}
+      viewBox="0 0 20 20"
+      fill="currentColor"
+    >
+      <path d="M7 4l6 6-6 6V4z" />
+    </svg>
+  );
+}
+
+function EditIcon() {
+  return (
+    <svg
+      aria-hidden
+      className="h-4 w-4"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      aria-hidden
+      className="h-4 w-4"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M3 6h18" />
+      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6" />
+      <path d="M14 11v6" />
+    </svg>
   );
 }
 

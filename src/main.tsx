@@ -15,6 +15,9 @@ try {
     window.matchMedia('(prefers-color-scheme: dark)').matches;
   const dark = saved === 'dark' || (!saved && prefersDark);
   if (dark) document.documentElement.classList.add('dark');
+  if (localStorage.getItem('ps-delivery-motion') === 'reduced') {
+    document.documentElement.classList.add('app-reduce-motion');
+  }
 } catch {
   /* localStorage unavailable — ignore */
 }

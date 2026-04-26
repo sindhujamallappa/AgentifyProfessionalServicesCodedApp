@@ -48,6 +48,11 @@ body {
   @apply rounded-lg bg-surface shadow-card border border-line2;
 }
 
+.page-shell {
+  @apply mx-auto w-full px-4 sm:px-6;
+  max-width: 1600px;
+}
+
 .input {
   @apply w-full rounded-md border border-uipath-line bg-white px-3 py-1.5 text-sm text-uipath-ink placeholder:text-uipath-muted focus:border-uipath-orange focus:outline-none focus:ring-1 focus:ring-uipath-orange disabled:opacity-60 disabled:cursor-not-allowed read-only:bg-uipath-cloud/30;
 }
@@ -242,6 +247,15 @@ html.dark blockquote:has(> p > .gap-callout) {
   .animate-node-enter {
     animation: none !important;
   }
+}
+
+html.app-reduce-motion *,
+html.app-reduce-motion *::before,
+html.app-reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+  transition-duration: 0.001ms !important;
 }
 
 /* Placeholder callouts — softer amber signal for "To be completed",

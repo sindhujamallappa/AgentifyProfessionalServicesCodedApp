@@ -116,7 +116,7 @@ export default function HomePage() {
         <div className="absolute -bottom-24 -right-16 h-80 w-80 rounded-full bg-uipath-navy/10 blur-3xl" />
       </div>
 
-      <div className="relative mx-auto w-full max-w-[1600px] px-6 py-8">
+      <div className="page-shell relative py-8">
         {error && (
           <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
             <div className="flex min-w-0 items-center gap-2">

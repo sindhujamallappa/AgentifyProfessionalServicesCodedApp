@@ -48,7 +48,7 @@ const TestCaseEditor = lazy(() =>
 
 function PanelFallback() {
   return (
-    <div className="rounded-xl border border-uipath-line bg-white p-6">
+    <div className="rounded-lg border border-line2 bg-surface p-6">
       <div className="h-4 w-1/3 animate-pulse rounded bg-uipath-line" />
       <div className="mt-3 h-3 w-2/3 animate-pulse rounded bg-uipath-line" />
       <div className="mt-3 h-3 w-1/2 animate-pulse rounded bg-uipath-line" />
@@ -87,7 +87,7 @@ export default function JobDetailPage() {
   // otherwise return "job not found" and confuse the user.
   if (!params.id) {
     return (
-      <div className="w-full px-6 py-12 text-sm text-uipath-danger">
+      <div className="page-shell py-12 text-sm text-uipath-danger">
         Missing job id in URL.
       </div>
     );
@@ -439,8 +439,8 @@ export default function JobDetailPage() {
   // with retry — this is the only path that fully replaces the workspace.
   if (!job && error) {
     return (
-      <div className="w-full px-6 py-12">
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-uipath-danger/30 bg-uipath-danger/5 px-4 py-3 text-sm text-uipath-danger">
+      <div className="page-shell py-12">
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-uipath-danger/30 bg-uipath-danger/5 px-4 py-3 text-sm text-uipath-danger">
           <span className="truncate">Couldn't load this run: {error}</span>
           <button
             type="button"
@@ -459,10 +459,10 @@ export default function JobDetailPage() {
 
   if (!job) {
     return (
-      <div className="w-full px-6 py-16">
+      <div className="page-shell py-16">
         <div className="animate-pulse space-y-4">
           <div className="h-8 w-48 rounded bg-uipath-line" />
-          <div className="h-48 rounded-xl bg-uipath-line/60" />
+          <div className="h-48 rounded-lg bg-uipath-line/60" />
         </div>
       </div>
     );
@@ -499,11 +499,11 @@ export default function JobDetailPage() {
         health={health}
       />
 
-      <div className="w-full px-6 py-6">
+      <div className="page-shell py-5">
         {/* Non-blocking error banner — workspace stays usable while polling
             retries on backoff. */}
         {error && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
+          <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
             <div className="flex min-w-0 items-center gap-2">
               <svg
                 aria-hidden
@@ -548,7 +548,7 @@ export default function JobDetailPage() {
               {visibleOrphans.map((s) => (
                 <div
                   key={s.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-uipath-warning/30 bg-uipath-warning/5 px-3 py-2 text-sm text-uipath-warning"
+                  className="flex items-center justify-between gap-3 rounded-lg border border-uipath-warning/30 bg-uipath-warning/5 px-3 py-2 text-sm text-uipath-warning"
                 >
                   <div className="min-w-0">
                     <span className="font-semibold">{s.kind.toUpperCase()} stage stopped.</span>{" "}
@@ -723,18 +723,16 @@ function Hero({
     : isFailed
       ? "bg-uipath-danger"
       : "bg-uipath-orange";
+  const llmCallCount =
+    stage?.output?.run_count ?? (stage?.output?.token_usage ? 1 : 0);
+  const llmModelLabel = health
+    ? `${health.llm_provider === "uipath" ? "UiPath LLM" : "Anthropic"} · ${formatModelDisplay(
+        health.model_display,
+      )}`
+    : "LLM · ...";
 
   return (
-    <div className="relative overflow-hidden bg-uipath-navy text-white">
-      {/* Radial glow accents */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0"
-      >
-        <div className="absolute -top-40 right-[20%] h-[520px] w-[520px] rounded-full bg-uipath-orange/20 blur-3xl" />
-        <div className="absolute -bottom-32 left-[10%] h-[400px] w-[400px] rounded-full bg-white/5 blur-3xl" />
-      </div>
-      {/* Grid pattern */}
+    <div className="relative overflow-hidden border-b border-uipath-orange/25 bg-uipath-navy text-white">
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0 opacity-[0.08]"
@@ -744,15 +742,41 @@ function Hero({
           backgroundSize: "48px 48px",
         }}
       />
+      <div aria-hidden className="pointer-events-none absolute inset-0">
+        <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-uipath-orange/80 to-transparent" />
+        <div
+          className="absolute inset-y-0 left-0 w-[42%] animate-pulse"
+          style={{
+            background:
+              "linear-gradient(90deg, rgba(250,70,22,0.24), rgba(250,70,22,0.08) 46%, transparent)",
+          }}
+        />
+        <div
+          className="absolute left-0 top-1/2 h-[2px] w-full -translate-y-1/2 animate-pulse"
+          style={{
+            background:
+              "linear-gradient(90deg, transparent, rgba(250,70,22,0.45), transparent)",
+          }}
+        />
+        <div className="absolute inset-0 overflow-hidden opacity-70">
+          <div
+            className="h-full w-1/3 animate-flow-right"
+            style={{
+              background:
+                "linear-gradient(90deg, transparent, rgba(250,70,22,0.16), transparent)",
+            }}
+          />
+        </div>
+      </div>
 
-      <div className="relative w-full px-6 pt-6 pb-8">
+      <div className="page-shell relative py-4">
         {/* Breadcrumb row */}
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <Link
             to="/jobs"
             className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/60 hover:text-uipath-orange"
           >
-            ← Mission Control / Jobs
+            Back to Jobs
           </Link>
           <div className="flex items-center gap-2 flex-wrap justify-end">
             {/* Per-stage "View" buttons — only for APPROVED stages.
@@ -842,7 +866,7 @@ function Hero({
                   download
                   className="inline-flex items-center gap-1 rounded-md border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:border-uipath-orange hover:text-uipath-orange transition"
                 >
-                  ↓ {label}
+                  {label}
                 </a>
               );
             })}
@@ -862,7 +886,7 @@ function Hero({
                 className="inline-flex items-center gap-1.5 rounded-md border border-white/30 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/90 hover:border-uipath-orange hover:text-uipath-orange transition disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-uipath-orange"
                 title="Wipe this stage's outputs and re-run it from scratch"
               >
-                ↻ {restarting ? "Restarting…" : "Restart"}
+                {restarting ? "Restarting..." : "Restart"}
               </button>
             )}
 
@@ -875,7 +899,7 @@ function Hero({
               className="inline-flex items-center gap-1.5 rounded-md border border-white/30 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/90 hover:border-uipath-orange hover:text-uipath-orange transition disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-uipath-orange"
               title="Create a brand new job using the same uploaded source"
             >
-              {cloning ? "Cloning…" : "⟳ Start fresh"}
+              {cloning ? "Cloning..." : "Start fresh"}
             </button>
 
             {/* Delete — permanently removes the job, its stages, events,
@@ -888,7 +912,7 @@ function Hero({
               className="inline-flex items-center gap-1.5 rounded-md border border-red-400/60 bg-red-500/20 px-3 py-1.5 text-xs font-semibold text-red-200 hover:bg-red-500/35 hover:border-red-400/80 transition disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400"
               title="Permanently delete this run and all its data"
             >
-              {deleting ? "Deleting…" : "🗑 Delete"}
+              {deleting ? "Deleting..." : "Delete"}
             </button>
 
             {/* Reject + Approve are paired side-by-side during HITL review.
@@ -907,7 +931,7 @@ function Hero({
                   className="inline-flex items-center gap-1.5 rounded-md border border-white/30 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white/90 hover:border-red-400/60 hover:bg-red-500/20 hover:text-red-200 transition disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400"
                   title="Discard this draft and re-run the stage"
                 >
-                  ✕ {restarting ? "Rejecting…" : "Reject"}
+                  {restarting ? "Rejecting..." : "Reject"}
                 </button>
                 <button
                   type="button"
@@ -915,7 +939,7 @@ function Hero({
                   disabled={approving || restarting}
                   className="inline-flex items-center gap-1 rounded-md bg-uipath-orange px-4 py-1.5 text-xs font-bold text-white shadow-lg shadow-uipath-orange/30 hover:bg-uipath-orangeDark transition disabled:opacity-60"
                 >
-                  {approving ? "Approving…" : "✓ Approve →"}
+                  {approving ? "Approving..." : "Approve"}
                 </button>
               </div>
             )}
@@ -923,24 +947,30 @@ function Hero({
         </div>
 
         {/* Main hero content */}
-        <div className="mt-6 flex items-start gap-6 flex-wrap">
+        <div className="mt-4 grid gap-2 xl:grid-cols-[410px_minmax(0,1fr)]">
           {/* Big status pill */}
-          <div className="flex items-center gap-3">
-            <div className="relative flex h-14 w-14 items-center justify-center rounded-full bg-white/5 ring-2 ring-white/20">
-              {isRunning && (
-                <span className="absolute inset-0 animate-ping rounded-full bg-uipath-orange/30" />
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="relative flex h-11 w-11 items-center justify-center rounded-md bg-white/5 shadow-[0_0_28px_rgba(250,70,22,0.22)] ring-1 ring-white/20">
+              {(isRunning || isReview) && (
+                <span className="absolute inset-1 animate-ping rounded-md bg-uipath-orange/25" />
               )}
               <span
-                className={`relative h-4 w-4 rounded-full ${statusColor} shadow-[0_0_20px_rgba(250,70,22,0.8)]`}
+                className={`relative h-3.5 w-3.5 rounded-full ${statusColor} shadow-[0_0_14px_rgba(250,70,22,0.75)]`}
               />
             </div>
-            <div>
-              <div className="text-[10px] font-semibold uppercase tracking-[0.22em] text-white/50">
+            <div className="min-w-0">
+              <div
+                className="truncate text-[10px] font-semibold uppercase tracking-[0.22em] text-white/50"
+                title={`Stage ${(currentIdx >= 0 ? currentIdx : 0) + 1} · ${
+                  LIFECYCLE_STAGES[currentIdx >= 0 ? currentIdx : 0]?.label ??
+                  "ADD"
+                }`}
+              >
                 Stage {(currentIdx >= 0 ? currentIdx : 0) + 1} ·{" "}
                 {LIFECYCLE_STAGES[currentIdx >= 0 ? currentIdx : 0]?.label ??
                   "ADD"}
               </div>
-              <div className="mt-0.5 text-sm font-bold uppercase tracking-[0.18em] text-white">
+              <div className="mt-0.5 truncate text-sm font-bold uppercase tracking-[0.18em] text-white">
                 {statusLabel}
               </div>
             </div>
@@ -973,91 +1003,110 @@ function Hero({
                 Source: {job.source_filename || job.source_url}
               </div>
             )}
-            <div className="mt-1 flex items-center gap-4 text-[11px] text-white/60 flex-wrap">
-              <span className="flex items-center gap-1">
-                <ClockIcon />
-                <ElapsedClock startedAtMs={startedAtMs} running={clockRunning} />
-              </span>
-              <span className="flex items-center gap-1">
-                <AgentIcon />
-                {health
-                  ? `${health.llm_provider === "uipath" ? "UiPath LLM" : "Anthropic"} · ${health.model_display}`
-                  : "LLM · …"}
-              </span>
-              {stage?.output?.token_usage && (
-                <span className="flex items-center gap-1 tabular-nums" title="Input · Output · Total tokens">
-                  <TokenIcon />
-                  <span className="text-white/40">in</span>
-                  {stage.output.token_usage.input_tokens.toLocaleString()}
-                  <span className="text-white/30">·</span>
-                  <span className="text-white/40">out</span>
-                  {stage.output.token_usage.output_tokens.toLocaleString()}
-                  <span className="text-white/30">·</span>
-                  <span className="text-white/40">total</span>
-                  <span className="text-white/80">{stage.output.token_usage.total_tokens.toLocaleString()}</span>
+            <div className="mt-1 space-y-1 text-[11px] text-white/60">
+              <div className="grid grid-cols-1 items-center gap-x-3 gap-y-1 sm:grid-cols-[108px_minmax(0,1fr)]">
+                <span className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap tabular-nums">
+                  <ClockIcon />
+                  <ElapsedClock startedAtMs={startedAtMs} running={clockRunning} />
                 </span>
-              )}
-              {stage?.output?.generation_ms != null && stage.output.generation_ms > 0 && (
+                <span className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap">
+                  <AgentIcon />
+                  <span className="truncate" title={llmModelLabel}>
+                    {llmModelLabel}
+                  </span>
+                </span>
+              </div>
+              <div className="grid grid-cols-1 items-center gap-x-3 gap-y-1 sm:grid-cols-2 xl:grid-cols-[270px_280px_minmax(0,1fr)]">
+                <span className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap tabular-nums" title="Input · Output · Total tokens">
+                  <TokenIcon />
+                  {stage?.output?.token_usage ? (
+                    <>
+                      <span className="text-white/40">in</span>
+                      {stage.output.token_usage.input_tokens.toLocaleString()}
+                      <span className="text-white/30">·</span>
+                      <span className="text-white/40">out</span>
+                      {stage.output.token_usage.output_tokens.toLocaleString()}
+                      <span className="text-white/30">·</span>
+                      <span className="text-white/40">total</span>
+                      <span className="text-white/80">{stage.output.token_usage.total_tokens.toLocaleString()}</span>
+                    </>
+                  ) : (
+                    <span className="truncate text-white/35">tokens pending</span>
+                  )}
+                </span>
                 <span
-                  className="flex items-center gap-1 tabular-nums"
+                  className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap tabular-nums"
                   title={
-                    stage.output.run_count && stage.output.run_count > 1
+                    stage?.output?.run_count && stage.output.run_count > 1
                       ? `LLM generation time across ${stage.output.run_count} calls`
                       : "LLM generation time"
                   }
                 >
                   <SparkIcon />
-                  <span className="text-white/40">gen</span>
-                  <span className="text-white/80">{formatDuration(stage.output.generation_ms)}</span>
-                  {stage.output.token_usage && stage.output.generation_ms > 0 && (
+                  <span className="text-white/40">LLM time</span>
+                  {stage?.output?.generation_ms != null && stage.output.generation_ms > 0 ? (
                     <>
-                      <span className="text-white/30">·</span>
-                      <span className="text-white/40">
-                        {Math.round(
-                          stage.output.token_usage.output_tokens /
-                            (stage.output.generation_ms / 1000),
-                        )}
-                        <span className="ml-0.5 text-white/30">tok/s</span>
-                      </span>
+                      <span className="text-white/80">{formatDuration(stage.output.generation_ms)}</span>
+                      {stage.output.token_usage && stage.output.generation_ms > 0 && (
+                        <>
+                          <span className="text-white/30">·</span>
+                          <span className="text-white/40">
+                            {Math.round(
+                              stage.output.token_usage.output_tokens /
+                                (stage.output.generation_ms / 1000),
+                            )}
+                            <span className="ml-0.5 text-white/30">tok/s</span>
+                          </span>
+                        </>
+                      )}
+                      {llmCallCount >= 1 && (
+                        <>
+                          <span className="text-white/30">·</span>
+                          <span className="text-white/80">{llmCallCount}</span>
+                          <span className="text-white/40">LLM {llmCallCount === 1 ? "call" : "calls"}</span>
+                        </>
+                      )}
                     </>
-                  )}
-                  {stage.output.run_count != null && stage.output.run_count > 1 && (
-                    <>
-                      <span className="text-white/30">·</span>
-                      <span className="text-white/80">{stage.output.run_count}</span>
-                      <span className="text-white/40">calls</span>
-                    </>
+                  ) : (
+                    <span className="truncate text-white/35">pending</span>
                   )}
                 </span>
-              )}
-              {(() => {
-                if (!stage) return null;
-                if (stage.status !== "approved") return null;
-                const row = job.stages.find((s) => s.id === stage.id);
-                if (!row?.started_at || !row.completed_at) return null;
-                const startMs = new Date(row.started_at).getTime();
-                const endMs = new Date(row.completed_at).getTime();
-                if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
-                const wrapMs = endMs - startMs;
-                if (wrapMs <= 0) return null;
-                return (
-                  <span
-                    className="flex items-center gap-1 tabular-nums"
-                    title="Wall time from when this stage started to when it was approved"
-                  >
-                    <CheckIcon />
-                    <span className="text-white/40">wrapped</span>
-                    <span className="text-white/80">{formatDuration(wrapMs)}</span>
-                  </span>
-                );
-              })()}
-              <span className="font-mono text-white/40">{job.id.slice(0, 8)}</span>
+                <span className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap tabular-nums">
+                  {(() => {
+                    if (!stage || stage.status !== "approved") {
+                      return <span className="text-white/25">&nbsp;</span>;
+                    }
+                    const row = job.stages.find((s) => s.id === stage.id);
+                    if (!row?.started_at || !row.completed_at) {
+                      return <span className="text-white/25">&nbsp;</span>;
+                    }
+                    const startMs = new Date(row.started_at).getTime();
+                    const endMs = new Date(row.completed_at).getTime();
+                    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+                      return <span className="text-white/25">&nbsp;</span>;
+                    }
+                    const wrapMs = endMs - startMs;
+                    if (wrapMs <= 0) return <span className="text-white/25">&nbsp;</span>;
+                    return (
+                      <>
+                        <CheckIcon />
+                        <span className="text-white/40">wrapped</span>
+                        <span className="text-white/80">{formatDuration(wrapMs)}</span>
+                      </>
+                    );
+                  })()}
+                </span>
+              </div>
+              {/*
+                Model identity gets its own row so token/time counters cannot
+                squeeze it during stage changes.
+              */}
             </div>
           </div>
         </div>
 
         {/* Progress strip + current activity */}
-        <div className="mt-6 rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur">
+        <div className="mt-4 rounded-lg border border-white/10 bg-white/5 p-3">
           <div className="flex items-center justify-between gap-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-white/60 mb-2">
             <span>Pipeline progress</span>
             <span className="tabular-nums text-white/80">{progressPct}%</span>
@@ -1160,13 +1209,13 @@ function Hero({
                   <ChipFlowConnector active={connectorActive} delay={idx * 0.4} />
                 )}
                 <div
-                  className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap transition-all duration-300 ${cls} ${
+                  className={`flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-[10px] font-semibold whitespace-nowrap transition-all duration-300 ${cls} ${
                     isCur ? "scale-105" : ""
                   }`}
-                  title={isRunningChip ? `${ls.label} — running, do not refresh` : ls.label}
+                  title={isRunningChip ? `${ls.label} - running, do not refresh` : ls.label}
                 >
                   <span
-                    className={`inline-flex h-4 w-4 items-center justify-center rounded-full text-[9px] ${
+                    className={`inline-flex h-4 w-4 items-center justify-center rounded text-[9px] ${
                       isStatusChip ? "bg-white/25" : "bg-white/15"
                     }`}
                   >
@@ -1208,6 +1257,12 @@ function Hero({
 // =======================================================================
 //  Helpers
 // =======================================================================
+
+function formatModelDisplay(model: string): string {
+  return model
+    .replace(/^(anthropic|openai|uipath)[.:/-]+/i, "")
+    .replace(/_/g, "-");
+}
 
 // Animated flow connector between two pipeline chips. Mirrors the
 // CompactConnector pattern from HomePage.tsx — a base line with an
@@ -1281,7 +1336,7 @@ function runningSubtitle(kind: string | undefined): string {
     case "pdd":
       return "Drafting the Agent Design Document";
     case "sdd":
-      return "Drafting the Solution Agent Design Document";
+      return "Drafting the Agent Solution Design Document";
     case "test_cases":
       return "Generating test cases";
     case "code_gen":
@@ -1316,7 +1371,7 @@ function RunningStageCard({
 
   return (
     <>
-      <section className="flex items-center gap-4 rounded-2xl border border-uipath-line bg-white px-6 py-5 shadow-card">
+      <section className="flex items-center gap-4 rounded-lg border border-line2 bg-surface px-6 py-5 shadow-card">
         <div className="h-10 w-10 shrink-0 animate-spin rounded-full border-2 border-uipath-line border-t-uipath-orange" />
         <div className="min-w-0 flex-1">
           <h2 className="text-base font-semibold text-uipath-ink">Agent is running…</h2>
@@ -1332,7 +1387,7 @@ function RunningStageCard({
         </div>
       </section>
 
-      <section className="flex items-start gap-3 rounded-2xl border border-uipath-danger/30 bg-uipath-danger/5 px-6 py-4">
+      <section className="flex items-start gap-3 rounded-lg border border-uipath-danger/30 bg-uipath-danger/5 px-6 py-4">
         <svg
           width="18"
           height="18"
@@ -1414,7 +1469,7 @@ function StagePlaceholderCard({ stage }: { stage: StageDetail | null }) {
     tone === "failed" ? "text-uipath-danger" : "text-uipath-ink";
 
   return (
-    <section className="overflow-hidden rounded-2xl border border-uipath-line bg-white shadow-card">
+    <section className="overflow-hidden rounded-lg border border-line2 bg-surface shadow-card">
       <div className={`border-b ${headerBg} px-6 py-5`}>
         <h2 className={`text-lg font-semibold ${titleColor}`}>{title}</h2>
         <p className="mt-0.5 text-sm text-uipath-muted">{subtitle}</p>

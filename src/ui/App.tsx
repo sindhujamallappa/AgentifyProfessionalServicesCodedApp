@@ -1,8 +1,13 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, NavLink, Route, Routes } from 'react-router-dom';
 import { Logo } from './components/brand/Logo';
-import { ThemeToggle } from './components/ThemeToggle';
 import { ConfirmDialogHost } from './components/ConfirmDialog';
+import {
+  ActivityMenu,
+  SettingsMenu,
+  SystemStatusMenu,
+} from './components/HeaderMenus';
+import { ProfileMenu } from './components/ProfileMenu';
 import './globals.css';
 
 // Route-level code splitting. JobDetailPage transitively pulls in
@@ -25,28 +30,46 @@ export function App() {
   return (
     <BrowserRouter>
       <div className="min-h-screen flex flex-col">
-        <header className="bg-uipath-navy text-white">
-          <div className="w-full px-6 py-4 flex items-center justify-between">
+        <header className="sticky top-0 z-40 border-b border-white/10 bg-uipath-navy text-white shadow-sm">
+          <div className="page-shell flex items-center justify-between py-3">
             <Link to="/" className="flex items-center">
               <Logo />
             </Link>
-            <nav className="flex items-center gap-6 text-sm">
-              <Link
+            <nav className="flex items-center gap-1 text-sm">
+              <NavLink
                 to="/"
-                className="text-white/80 hover:text-uipath-orange transition"
+                aria-label="New Job"
+                className={({ isActive }) =>
+                  `rounded-md px-2.5 py-1.5 font-medium transition sm:px-3 ${
+                    isActive
+                      ? 'bg-white/10 text-uipath-orange'
+                      : 'text-white/75 hover:bg-white/5 hover:text-white'
+                  }`
+                }
               >
-                New Job
-              </Link>
-              <Link
+                <span className="sm:hidden">+</span>
+                <span className="hidden sm:inline">New Job</span>
+              </NavLink>
+              <NavLink
                 to="/jobs"
-                className="text-white/80 hover:text-uipath-orange transition"
+                aria-label="Jobs"
+                className={({ isActive }) =>
+                  `rounded-md px-2.5 py-1.5 font-medium transition sm:px-3 ${
+                    isActive
+                      ? 'bg-white/10 text-uipath-orange'
+                      : 'text-white/75 hover:bg-white/5 hover:text-white'
+                  }`
+                }
               >
-                Jobs
-              </Link>
-              <ThemeToggle />
+                <span className="sm:hidden">Runs</span>
+                <span className="hidden sm:inline">Jobs</span>
+              </NavLink>
+              <SystemStatusMenu />
+              <ActivityMenu />
+              <SettingsMenu />
+              <ProfileMenu />
             </nav>
           </div>
-          <div className="h-[3px] bg-uipath-orange" />
         </header>
         <main className="flex-1">
           <Suspense fallback={<RouteFallback />}>

@@ -19,7 +19,7 @@ export const LIFECYCLE_STAGES: LifecycleStage[] = [
   },
   {
     kind: "sdd",
-    label: "Solution Agent Design Document",
+    label: "Agent Solution Design Document",
     description: "Generate the ASDD from the approved ADD.",
     available: true,
   },

@@ -171,33 +171,64 @@ export default function JobsPage() {
   }, [jobs, filter, debouncedQuery, haystacks]);
 
   return (
-    <div className="relative">
-      {/* Subtle brand accents */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 overflow-hidden"
-      >
-        <div className="absolute -top-24 -right-16 h-72 w-72 rounded-full bg-uipath-orange/10 blur-3xl" />
-        <div className="absolute -bottom-24 -left-16 h-80 w-80 rounded-full bg-uipath-navy/10 blur-3xl" />
-      </div>
+    <div className="bg-canvas">
+      <div className="page-shell py-6">
+        <section className="mb-4 overflow-hidden rounded-lg border border-line2 bg-surface shadow-card">
+          <div className="flex flex-wrap items-center gap-3 border-b border-line2 px-4 py-3">
+            <div className="min-w-[180px] flex-1">
+              <h1 className="text-2xl font-bold leading-tight text-uipath-ink">
+                Jobs
+              </h1>
+              <p className="mt-0.5 text-xs text-uipath-muted">
+                Delivery runs by active lifecycle stage
+              </p>
+            </div>
 
-      <div className="relative mx-auto w-full max-w-[1600px] px-6 py-6">
-        {/* =================================================================
-            Header row — title + KPI chips + New Job button, all on a
-            single horizontal strip.
-           ================================================================= */}
-        <div className="mb-5 flex flex-wrap items-center gap-4">
-          <div className="min-w-0">
-            <h1 className="text-2xl font-bold text-uipath-ink leading-tight">
-              Jobs
-            </h1>
-            <p className="text-xs text-uipath-muted mt-0.5">
-              Delivery runs · click a row on the left to preview it
-            </p>
+            <div className="relative min-w-[240px] flex-1 lg:max-w-md">
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search runs..."
+                className="w-full rounded-md border border-line2 bg-canvas px-10 py-2.5 text-sm text-uipath-ink placeholder:text-uipath-muted focus:border-uipath-orange focus:outline-none"
+              />
+              <svg
+                aria-hidden
+                className="pointer-events-none absolute left-3 top-3 text-uipath-muted"
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  className="absolute right-2 top-2 rounded-md px-1.5 py-0.5 text-[10px] text-uipath-muted hover:bg-uipath-line"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            <div className="text-[11px] text-uipath-muted whitespace-nowrap">
+              {jobs === null
+                ? "Loading..."
+                : `${filtered.length} of ${counts.all} runs`}
+            </div>
+
+            <Link to="/" className="btn-primary whitespace-nowrap text-sm">
+              + New Job
+            </Link>
           </div>
 
-          {/* KPI chips — horizontal, compact, clickable as filters */}
-          <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
             <KpiChip
               label="All"
               value={counts.all}
@@ -242,14 +273,10 @@ export default function JobsPage() {
               onClick={() => setFilter("uploaded")}
             />
           </div>
-
-          <Link to="/" className="btn-primary text-sm whitespace-nowrap">
-            + New Job
-          </Link>
-        </div>
+        </section>
 
         {error && (
-          <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-uipath-danger/30 bg-uipath-danger/5 px-3 py-2 text-sm text-uipath-danger">
             <div className="flex min-w-0 items-center gap-2">
               <svg
                 aria-hidden
@@ -279,59 +306,13 @@ export default function JobsPage() {
           </div>
         )}
 
-        {/* =================================================================
-            Kanban board — one column per lifecycle status. Each card
-            surfaces the full 4-stage pipeline; hover for per-stage
-            detail. Status still flows server-side — this is a
-            visualization, not a drag-and-drop workflow.
-           ================================================================= */}
-        <div className="mb-3 flex items-center gap-3">
-          <div className="relative flex-1 max-w-md">
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search runs…"
-              className="w-full rounded-xl border border-uipath-line bg-white/80 px-10 py-2.5 text-sm text-uipath-ink placeholder:text-uipath-muted backdrop-blur focus:border-uipath-orange focus:outline-none"
-            />
-            <svg
-              aria-hidden
-              className="pointer-events-none absolute left-3 top-3 text-uipath-muted"
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="11" cy="11" r="7" />
-              <path d="m21 21-4.3-4.3" />
-            </svg>
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                className="absolute right-2 top-2 rounded-md px-1.5 py-0.5 text-[10px] text-uipath-muted hover:bg-uipath-line"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-          <div className="text-[11px] text-uipath-muted whitespace-nowrap">
-            {jobs === null
-              ? "Loading…"
-              : `${filtered.length} of ${counts.all} runs`}
-          </div>
-        </div>
-
         {jobs === null ? (
           // Suppress the skeleton if the first load failed — the error
           // banner above is already telling the story; an animated
           // skeleton next to a failure message is confusing.
           error === null ? <JobListSkeleton /> : null
         ) : filtered.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-uipath-line bg-white p-8">
+          <div className="rounded-lg border border-dashed border-line2 bg-surface p-8">
             <EmptyState
               hasAny={(jobs?.length ?? 0) > 0}
               filter={filter}
@@ -379,7 +360,7 @@ function KpiChip({
     <button
       type="button"
       onClick={onClick}
-      className={`group inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+      className={`group inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition ${
         active
           ? "border-uipath-orange bg-uipath-orange text-white shadow-sm shadow-uipath-orange/30"
           : "border-uipath-line bg-white text-uipath-slate hover:border-uipath-orange/60 hover:text-uipath-orange"
@@ -393,7 +374,7 @@ function KpiChip({
       )}
       <span>{label}</span>
       <span
-        className={`inline-flex min-w-[22px] justify-center rounded-full px-1.5 text-[10px] font-bold tabular-nums ${toneBadge[tone]}`}
+        className={`inline-flex min-w-[22px] justify-center rounded-md px-1.5 text-[10px] font-bold tabular-nums ${toneBadge[tone]}`}
       >
         {value}
       </span>
@@ -513,7 +494,7 @@ function JobDetailPane({
 }) {
   if (loading) {
     return (
-      <div className="rounded-2xl border border-uipath-line bg-white/80 backdrop-blur p-6">
+      <div className="rounded-lg border border-line2 bg-surface p-6">
         <div className="h-6 w-1/3 animate-pulse rounded bg-uipath-line" />
         <div className="mt-3 h-4 w-2/3 animate-pulse rounded bg-uipath-line" />
         <div className="mt-6 flex gap-2">
@@ -530,7 +511,7 @@ function JobDetailPane({
 
   if (!job) {
     return (
-      <div className="flex min-h-[360px] flex-col items-center justify-center rounded-2xl border border-dashed border-uipath-line bg-white px-6 py-10 text-center">
+      <div className="flex min-h-[360px] flex-col items-center justify-center rounded-lg border border-dashed border-line2 bg-surface px-6 py-10 text-center">
         <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-uipath-orangeSoft text-uipath-orange">
           <svg
             width="22"
@@ -560,7 +541,7 @@ function JobDetailPane({
   const title = job.project_name || job.source_filename || job.source_url || "(no source)";
 
   return (
-    <div className="rounded-2xl border border-uipath-line bg-white/90 backdrop-blur shadow-card overflow-hidden">
+    <div className="overflow-hidden rounded-lg border border-line2 bg-surface shadow-card">
       {/* Header band */}
       <div className="relative px-6 py-5 border-b border-uipath-line">
         <div
@@ -923,8 +904,8 @@ function EmptyState({
 }) {
   const filtered = hasAny && (filter !== "all" || query.length > 0);
   return (
-    <div className="rounded-xl border border-dashed border-uipath-line bg-white px-6 py-12 text-center">
-      <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-uipath-orangeSoft text-uipath-orange">
+    <div className="rounded-lg px-6 py-12 text-center">
+      <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-md bg-uipath-orangeSoft text-uipath-orange">
         <svg
           width="22"
           height="22"

@@ -55,7 +55,7 @@ export function StageRunStats({
           }
         >
           <SparkIcon />
-          <span className="text-uipath-muted/70">gen</span>
+          <span className="text-uipath-muted/70">LLM time</span>
           <span className="font-semibold text-uipath-ink">{formatDuration(genMs)}</span>
           {usage && (
             <>
@@ -75,7 +75,7 @@ export function StageRunStats({
         >
           <CallIcon />
           <span className="font-semibold text-uipath-ink">{calls}</span>
-          <span className="text-uipath-muted/70">{calls === 1 ? "call" : "calls"}</span>
+          <span className="text-uipath-muted/70">LLM {calls === 1 ? "call" : "calls"}</span>
         </span>
       )}
       {wrapMs != null && wrapMs > 0 && (

@@ -161,7 +161,7 @@ export function SectionEditor({ value, onChange, height = 360 }: Props) {
       <div
         ref={previewScrollerRef}
         onScroll={syncFromPreview}
-        className="w-1/2 min-w-0 overflow-y-auto bg-uipath-surface px-6 py-4 prose prose-sm dark:prose-invert max-w-none streamdown-live"
+        className="w-1/2 min-w-0 overflow-y-auto bg-surface px-6 py-4 prose prose-sm dark:prose-invert max-w-none streamdown-live"
       >
         <Streamdown
           parseIncompleteMarkdown
