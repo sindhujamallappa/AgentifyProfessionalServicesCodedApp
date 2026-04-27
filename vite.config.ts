@@ -41,6 +41,7 @@ export default defineConfig(({ mode }) => {
   proxy['/llmgateway_'] = proxyOptions;
 
   return {
+    base: './',
     plugins: [react()],
     resolve: {
       alias: {

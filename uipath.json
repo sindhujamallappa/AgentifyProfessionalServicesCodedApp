@@ -1,0 +1,8 @@
+{
+  "scope": "OR.Administration.Read OR.Assets.Read OR.Buckets.Read OR.Buckets.Write OR.Execution.Read OR.Folders OR.Jobs OR.Queues.Read OR.Tasks PIMS Traces.Api DataFabric.Data.Read DataFabric.Data.Write DataFabric.Schema.Read ConversationalAgents",
+  "clientId": "be5aca05-e9e0-463e-8455-e0c01f852e5e",
+  "orgName": "",
+  "tenantName": "",
+  "baseUrl": "",
+  "redirectUri": ""
+}

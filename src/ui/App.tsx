@@ -1,4 +1,5 @@
 import { lazy, Suspense } from 'react';
+import { getAppBase } from '@uipath/uipath-typescript';
 import { BrowserRouter, Link, NavLink, Route, Routes } from 'react-router-dom';
 import { Logo } from './components/brand/Logo';
 import { ConfirmDialogHost } from './components/ConfirmDialog';
@@ -28,7 +29,7 @@ function RouteFallback() {
 
 export function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={getAppBase()}>
       <div className="min-h-screen flex flex-col">
         <header className="sticky top-0 z-40 border-b border-white/10 bg-uipath-navy text-white shadow-sm">
           <div className="page-shell flex items-center justify-between py-3">

@@ -22,21 +22,42 @@ export interface UiPathRuntimeConfig {
   };
 }
 
-function readEnv(key: string): string | undefined {
-  const v = import.meta.env[key];
+const env = {
+  // Explicit auth config is for local dev. Managed UiPath deployment should use
+  // platform-injected meta tags, not baked-in tenant URLs or browser credentials.
+  baseUrl: import.meta.env.DEV ? import.meta.env.VITE_UIPATH_BASE_URL : undefined,
+  orgName: import.meta.env.DEV ? import.meta.env.VITE_UIPATH_ORG_NAME : undefined,
+  tenantName: import.meta.env.DEV ? import.meta.env.VITE_UIPATH_TENANT_NAME : undefined,
+  secret: import.meta.env.DEV ? import.meta.env.VITE_UIPATH_SECRET : undefined,
+  clientId: import.meta.env.DEV ? import.meta.env.VITE_UIPATH_CLIENT_ID : undefined,
+  redirectUri: import.meta.env.DEV ? import.meta.env.VITE_UIPATH_REDIRECT_URI : undefined,
+  scope: import.meta.env.DEV ? import.meta.env.VITE_UIPATH_SCOPE : undefined,
+  folderId: import.meta.env.VITE_UIPATH_FOLDER_ID,
+  bucketId: import.meta.env.VITE_UIPATH_BUCKET_ID,
+  entityProjectId: import.meta.env.VITE_UIPATH_ENTITY_PROJECT_ID,
+  entityStageId: import.meta.env.VITE_UIPATH_ENTITY_STAGE_ID,
+  entityArtifactId: import.meta.env.VITE_UIPATH_ENTITY_ARTIFACT_ID,
+  entityApprovalId: import.meta.env.VITE_UIPATH_ENTITY_APPROVAL_ID,
+  entityLlmRunId: import.meta.env.VITE_UIPATH_ENTITY_LLMRUN_ID,
+  llmGatewayPath: import.meta.env.VITE_UIPATH_LLM_GATEWAY_PATH,
+  llmModel: import.meta.env.VITE_UIPATH_LLM_MODEL,
+  llmMaxOutputTokens: import.meta.env.VITE_UIPATH_LLM_MAX_OUTPUT_TOKENS,
+};
+
+function readEnv(v: unknown): string | undefined {
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
-function requireInt(key: string): number {
-  const raw = readEnv(key);
+function requireInt(key: string, value: unknown): number {
+  const raw = readEnv(value);
   if (!raw) throw new Error(`Missing required env var ${key}`);
   const n = Number(raw);
   if (!Number.isFinite(n)) throw new Error(`Env var ${key} must be a number, got ${raw}`);
   return n;
 }
 
-function requireStr(key: string): string {
-  const v = readEnv(key);
+function requireStr(key: string, value: unknown): string {
+  const v = readEnv(value);
   if (!v) throw new Error(`Missing required env var ${key}`);
   return v;
 }
@@ -47,21 +68,21 @@ let cached: UiPathRuntimeConfig | null = null;
  * Loads runtime config from import.meta.env.
  *
  * Auth resolution order:
- * 1. If VITE_UIPATH_SECRET is set → secret-based auth with explicit baseUrl/orgName/tenantName.
- * 2. Else if VITE_UIPATH_CLIENT_ID is set → OAuth with explicit fields.
+ * 1. In dev only, if VITE_UIPATH_SECRET is set → secret-based auth.
+ * 2. In dev only, if VITE_UIPATH_CLIENT_ID is set → OAuth with explicit fields.
  * 3. Else → managed mode; leave auth fields unset and let the SDK load from meta tags
  *    injected by the UiPath Apps platform.
  */
 export function loadConfig(): UiPathRuntimeConfig {
   if (cached) return cached;
 
-  const baseUrl = readEnv('VITE_UIPATH_BASE_URL');
-  const orgName = readEnv('VITE_UIPATH_ORG_NAME');
-  const tenantName = readEnv('VITE_UIPATH_TENANT_NAME');
-  const secret = readEnv('VITE_UIPATH_SECRET');
-  const clientId = readEnv('VITE_UIPATH_CLIENT_ID');
-  const redirectUri = readEnv('VITE_UIPATH_REDIRECT_URI');
-  const scope = readEnv('VITE_UIPATH_SCOPE');
+  const baseUrl = readEnv(env.baseUrl);
+  const orgName = readEnv(env.orgName);
+  const tenantName = readEnv(env.tenantName);
+  const secret = readEnv(env.secret);
+  const clientId = readEnv(env.clientId);
+  const redirectUri = readEnv(env.redirectUri);
+  const scope = readEnv(env.scope);
 
   const auth: UiPathAuthEnv = {};
   if (baseUrl) auth.baseUrl = baseUrl;
@@ -74,24 +95,24 @@ export function loadConfig(): UiPathRuntimeConfig {
 
   cached = {
     auth,
-    folderId: requireInt('VITE_UIPATH_FOLDER_ID'),
-    bucketId: requireInt('VITE_UIPATH_BUCKET_ID'),
+    folderId: requireInt('VITE_UIPATH_FOLDER_ID', env.folderId),
+    bucketId: requireInt('VITE_UIPATH_BUCKET_ID', env.bucketId),
     entityIds: {
-      project: requireStr('VITE_UIPATH_ENTITY_PROJECT_ID'),
-      stage: requireStr('VITE_UIPATH_ENTITY_STAGE_ID'),
-      artifact: requireStr('VITE_UIPATH_ENTITY_ARTIFACT_ID'),
-      approval: requireStr('VITE_UIPATH_ENTITY_APPROVAL_ID'),
-      llmRun: requireStr('VITE_UIPATH_ENTITY_LLMRUN_ID'),
+      project: requireStr('VITE_UIPATH_ENTITY_PROJECT_ID', env.entityProjectId),
+      stage: requireStr('VITE_UIPATH_ENTITY_STAGE_ID', env.entityStageId),
+      artifact: requireStr('VITE_UIPATH_ENTITY_ARTIFACT_ID', env.entityArtifactId),
+      approval: requireStr('VITE_UIPATH_ENTITY_APPROVAL_ID', env.entityApprovalId),
+      llmRun: requireStr('VITE_UIPATH_ENTITY_LLMRUN_ID', env.entityLlmRunId),
     },
     llm: {
       gatewayPath:
-        readEnv('VITE_UIPATH_LLM_GATEWAY_PATH') ??
+        readEnv(env.llmGatewayPath) ??
         '/agenthub_/llm/api/chat/completions?api-version=2024-08-01-preview',
-      defaultModel: readEnv('VITE_UIPATH_LLM_MODEL') ?? 'anthropic.claude-opus-4-7',
+      defaultModel: readEnv(env.llmModel) ?? 'anthropic.claude-opus-4-7',
       // Per-call max output tokens. Stages can still override per request,
       // but unspecified callers (and all current stages) inherit this.
       maxOutputTokens: (() => {
-        const raw = readEnv('VITE_UIPATH_LLM_MAX_OUTPUT_TOKENS');
+        const raw = readEnv(env.llmMaxOutputTokens);
         if (!raw) return 128_000;
         const n = Number(raw);
         return Number.isFinite(n) && n > 0 ? n : 128_000;

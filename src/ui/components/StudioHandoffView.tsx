@@ -1,6 +1,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { lazy, Suspense } from "react";
+import { getAsset } from "@uipath/uipath-typescript";
 import {
   openStageInStudio,
   rewriteImageUrlsForRender,
@@ -12,6 +13,8 @@ import { StudioLaunchModal, type Phase } from "./StudioLaunchModal";
 import { JobImage } from "./JobImage";
 import { StageRunStats } from "./StageRunStats";
 import "streamdown/styles.css";
+
+const studioLogoSrc = getAsset("./uipath-studio-pro-white.png");
 
 // Autopilot paste flow is much shorter than the Studio launch — the
 // UIA lookup + clipboard + SendKeys is typically well under 2 seconds,
@@ -319,7 +322,7 @@ export function StudioHandoffView({ stage }: Props) {
             </span>
           ) : (
             <img
-              src="/uipath-studio-pro-white.png"
+              src={studioLogoSrc}
               alt="Open in UiPath Studio Pro"
               className="h-5 w-auto"
             />

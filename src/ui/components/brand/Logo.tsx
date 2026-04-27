@@ -1,9 +1,13 @@
 /* eslint-disable @next/next/no-img-element */
+import { getAsset } from "@uipath/uipath-typescript";
+
+const logoSrc = getAsset("./uipath-logo-white.svg");
+
 export function Logo({ className = "" }: { className?: string }) {
   return (
     <div className={`flex items-center gap-3 ${className}`}>
       <img
-        src="/uipath-logo-white.svg"
+        src={logoSrc}
         alt="UiPath"
         className="h-8 w-auto sm:h-9"
       />
