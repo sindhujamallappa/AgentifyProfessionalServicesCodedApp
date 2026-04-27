@@ -14,7 +14,7 @@ import { JobImage } from "./JobImage";
 import { StageRunStats } from "./StageRunStats";
 import "streamdown/styles.css";
 
-const studioLogoSrc = getAsset("./uipath-studio-pro-white.png");
+const studioLogoSrc = getAsset("/uipath-studio-pro-white.png");
 
 // Autopilot paste flow is much shorter than the Studio launch — the
 // UIA lookup + clipboard + SendKeys is typically well under 2 seconds,

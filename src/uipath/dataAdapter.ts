@@ -126,10 +126,6 @@ export type AgentEvent = {
   created_at: string;
 };
 
-// Kept only so components that import it continue to resolve; the adapter
-// talks to UiPath via the SDK rather than a REST base URL.
-export const API_BASE = '';
-
 // ─── status mapping ────────────────────────────────────────────────────────
 
 function toUIStageStatus(status: StageRecord['status']): UIStageStatus {

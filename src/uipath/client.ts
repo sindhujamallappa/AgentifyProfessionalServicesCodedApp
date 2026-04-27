@@ -68,7 +68,3 @@ export async function getOrgTenantPath(): Promise<string> {
   const sdk = await getSdk();
   return `${sdk.config.orgName}/${sdk.config.tenantName}`;
 }
-
-export function resetSdkForTests(): void {
-  sdkPromise = null;
-}

@@ -121,7 +121,3 @@ export function loadConfig(): UiPathRuntimeConfig {
   };
   return cached;
 }
-
-export function resetConfigForTests(): void {
-  cached = null;
-}

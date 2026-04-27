@@ -1,7 +1,7 @@
 /* eslint-disable @next/next/no-img-element */
 import { getAsset } from "@uipath/uipath-typescript";
 
-const logoSrc = getAsset("./uipath-logo-white.svg");
+const logoSrc = getAsset("/uipath-logo-white.svg");
 
 export function Logo({ className = "" }: { className?: string }) {
   return (

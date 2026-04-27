@@ -117,7 +117,7 @@ Every page has the same shape: non-blocking banner with retry above the workspac
 
 ## What NOT to do
 
-- Don't introduce a backend / `/api/` server. The reference app this was forked from had one; this version goes direct-to-UiPath. The `API_BASE` constant in `dataAdapter.ts` is a stub (`''`) for compatibility — don't rely on it.
+- Don't introduce a backend / `/api/` server. The reference app this was forked from had one; this version goes direct-to-UiPath.
 - Don't add a second polling loop alongside `subscribeJobEvents`. The detail page used to have two parallel polls (3 s `refreshJob` + 4 s `subscribeJobEvents`); they've been merged. Adding a third undoes that.
 - Don't change `getJob` / `getStage` to bypass the cache without thinking — polling loops rely on the cache to dedupe across components.
 - Don't store stage output (>10 KB) on the entity row. Buckets are the destination; the row points at them.
