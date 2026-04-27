@@ -724,10 +724,11 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
               {visibleGroups.map(({ group, gaps, placeholders }) => {
                 const groupNum = displayGroupNums[group.title];
                 const issueCount = gaps + placeholders;
+                const groupId = documentGroupId(group.title);
                 return (
                   <a
                     key={group.title}
-                    href={`#${documentGroupId(group.title)}`}
+                    href={documentGroupHref(groupId)}
                     className="group flex items-center gap-2 rounded-md px-2 py-2 text-xs text-uipath-muted transition hover:bg-uipath-orangeSoft/40 hover:text-uipath-ink"
                   >
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-uipath-cloud text-[10px] font-bold text-uipath-orange group-hover:bg-uipath-orange group-hover:text-white">
@@ -1033,4 +1034,10 @@ function normalize(
 
 function documentGroupId(title: string): string {
   return `doc-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "")}`;
+}
+
+function documentGroupHref(id: string): string {
+  if (typeof window === "undefined") return `#${id}`;
+  const { pathname, search } = window.location;
+  return `${pathname}${search}#${id}`;
 }
