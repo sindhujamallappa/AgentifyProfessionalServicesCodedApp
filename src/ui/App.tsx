@@ -18,6 +18,8 @@ import './globals.css';
 const HomePage = lazy(() => import('./routes/HomePage'));
 const JobsPage = lazy(() => import('./routes/JobsPage'));
 const JobDetailPage = lazy(() => import('./routes/JobDetailPage'));
+const TemplatesPage = lazy(() => import('./routes/TemplatesPage'));
+const TemplateEditorPage = lazy(() => import('./routes/TemplateEditorPage'));
 
 function RouteFallback() {
   return (
@@ -65,6 +67,20 @@ export function App() {
                 <span className="sm:hidden">Runs</span>
                 <span className="hidden sm:inline">Jobs</span>
               </NavLink>
+              <NavLink
+                to="/templates"
+                aria-label="Templates"
+                className={({ isActive }) =>
+                  `rounded-md px-2.5 py-1.5 font-medium transition sm:px-3 ${
+                    isActive
+                      ? 'bg-white/10 text-uipath-orange'
+                      : 'text-white/75 hover:bg-white/5 hover:text-white'
+                  }`
+                }
+              >
+                <span className="sm:hidden">Tpl</span>
+                <span className="hidden sm:inline">Templates</span>
+              </NavLink>
               <SystemStatusMenu />
               <ActivityMenu />
               <SettingsMenu />
@@ -78,6 +94,8 @@ export function App() {
               <Route path="/" element={<HomePage />} />
               <Route path="/jobs" element={<JobsPage />} />
               <Route path="/jobs/:id" element={<JobDetailPage />} />
+              <Route path="/templates" element={<TemplatesPage />} />
+              <Route path="/templates/:id/edit" element={<TemplateEditorPage />} />
             </Routes>
           </Suspense>
         </main>

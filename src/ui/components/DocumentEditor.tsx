@@ -3,19 +3,25 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { lazy, Suspense } from "react";
 import "streamdown/styles.css";
 import {
+  loadActiveTemplateWithParsed,
   resolveImageUrlsInMarkdownAsync,
   rewriteImageUrlsForRender,
   saveStageOutput,
   stageDocxUrl,
   type StageDetail,
 } from "@/lib/api";
+import type { TemplateDefinition } from "../../templates/types";
+import type { ParsedDocxSection } from "../../templates/parseDocxBlocks";
 import { countSectionIssues } from "@/lib/placeholders";
 import { MermaidCode, MermaidPre } from "./MermaidCode";
-import { SectionEditor } from "./SectionEditor";
+import { SectionEditor, preloadSectionEditorAssets } from "./SectionEditor";
 import { IssueBadge } from "./IssueBadge";
 import { JobImage } from "./JobImage";
+import { DELETED_SECTION_MARKER, isDeletedSectionValue } from "../../shared/sectionDeletion";
 
 const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
+
+const EDITOR_FOCUS_DELAY_MS = 180;
 
 // GFM requires the separator row column count to match the header row.
 // The LLM occasionally emits one fewer separator cell (e.g. 6 dashes for a
@@ -62,7 +68,29 @@ type StageSchema = {
   // Keys absent from this map show no number (used for preamble intro cards that
   // share the same section as the key below them).
   sectionNums?: Record<string, string>;
+  // Read-only markdown for static blocks — keyed by `__static__<blockId>`. The
+  // editor renders these inline alongside dynamic keys but suppresses edit
+  // affordances and strips them out before saving content_json.
+  staticContent?: Record<string, string>;
 };
+
+const STATIC_KEY_PREFIX = "__static__";
+
+function isStaticKey(key: string): boolean {
+  return key.startsWith(STATIC_KEY_PREFIX);
+}
+
+function stripStaticKeys(dict: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(dict)) {
+    if (!isStaticKey(k)) out[k] = v;
+  }
+  return out;
+}
+
+function groupRenderKey(group: StageSchema['groups'][number]): string {
+  return `${group.num ?? ""}|${group.title}`;
+}
 
 // Keys must match backend/app/services/stages/add.py ADD_SECTIONS exactly.
 // Sections are grouped so the editor renders the UiPath ADD template
@@ -340,24 +368,298 @@ function schemaFor(kind: string | undefined): StageSchema {
   return (kind && STAGE_SCHEMAS[kind]) || STAGE_SCHEMAS.pdd;
 }
 
+/**
+ * Build a StageSchema dynamically from an active TemplateDefinition. One
+ * group per non-removed section, one key per dynamic block. Outline numbers
+ * are computed fresh from the section list so they always match the editor
+ * card numbering (`1.1`, `1.2`, `2`, `3.1.1`, …).
+ */
+function rowsToMarkdownTable(rows: string[][]): string {
+  if (rows.length === 0) return '';
+  const header = rows[0]!;
+  const body = rows.slice(1);
+  const headerLine = `| ${header.map((c) => (c ?? '').replace(/\|/g, '\\|')).join(' | ')} |`;
+  const sep = `| ${header.map(() => '---').join(' | ')} |`;
+  const bodyLines = body.map(
+    (r) => `| ${r.map((c) => (c ?? '').replace(/\|/g, '\\|')).join(' | ')} |`,
+  );
+  return [headerLine, sep, ...bodyLines].join('\n');
+}
+
+function parsedBlockToMarkdown(block: import("../../templates/parseDocxBlocks").ParsedDocxBlock): string {
+  if (block.kind === 'paragraph') return block.text ?? '';
+  return rowsToMarkdownTable(block.tableRows ?? []);
+}
+
+function staticOverrideToMarkdown(
+  override: import("../../templates/types").StaticOverrideContent | undefined,
+): string {
+  if (!override) return '';
+  if (override.kind === 'paragraph') return override.text;
+  return rowsToMarkdownTable(override.rows);
+}
+
+function schemaFromDefinition(
+  definition: TemplateDefinition,
+  parsedSections: import("../../templates/parseDocxBlocks").ParsedDocxSection[],
+  fallbackTitle: string,
+): StageSchema {
+  const groups: StageSchema['groups'] = [];
+  const labels: Record<string, string> = {};
+  const sectionNums: Record<string, string> = {};
+  const staticContent: Record<string, string> = {};
+  const counters = [0, 0, 0];
+
+  // Iterate the parsed docx as the source of section ORDER and PRESENCE —
+  // definitions today drop heading-only chapters (those with no direct
+  // paragraphs), and we still want them surfaced as chapter dividers in
+  // review so H2 sub-sections aren't visually orphaned.
+  //
+  // Definition lookups by (level, headingText) carry per-block dynamic
+  // bindings (outputKey) and `removed` flags. Sections marked removed by
+  // the COE are skipped here.
+  const defByHeading = new Map<string, import("../../templates/types").SectionSpec>();
+  for (const s of definition.sections) {
+    defByHeading.set(`${s.heading.level}|${s.heading.text}`, s);
+  }
+
+  // When parsedSections is empty (template binary unavailable), fall back
+  // to definition order so something still renders.
+  type WalkSection = {
+    heading: { text: string; level: 1 | 2 | 3 };
+    parsedBlocks: import("../../templates/parseDocxBlocks").ParsedDocxBlock[];
+    defBlocks: import("../../templates/types").BlockSpec[];
+  };
+  const walk: WalkSection[] = [];
+  if (parsedSections.length > 0) {
+    for (const ps of parsedSections) {
+      if (ps.synthetic) continue;
+      const k = `${ps.heading.level}|${ps.heading.text}`;
+      const def = defByHeading.get(k);
+      if (def?.removed) continue;
+      walk.push({
+        heading: ps.heading,
+        parsedBlocks: ps.blocks,
+        defBlocks: def?.blocks ?? [],
+      });
+    }
+  } else {
+    for (const def of definition.sections) {
+      if (def.removed) continue;
+      walk.push({ heading: def.heading, parsedBlocks: [], defBlocks: def.blocks });
+    }
+  }
+
+  for (const section of walk) {
+    const lvl = section.heading.level;
+    // If a deeper heading appears before any shallower parent (e.g. an H2
+    // first thing in the doc), promote each empty parent counter to 1 so
+    // we render "1.1" instead of "0.1".
+    for (let i = 0; i < lvl - 1; i++) {
+      if (counters[i]! === 0) counters[i] = 1;
+    }
+    counters[lvl - 1]!++;
+    for (let i = lvl; i < counters.length; i++) counters[i] = 0;
+    const num = counters.slice(0, lvl).join('.');
+
+    // Bind dynamic blocks to parsed blocks by KIND, not by index. The
+    // default-definition builder always sets dynamic block.index = 0, but
+    // the actual table or first-paragraph might sit at a later position
+    // in the docx. Walking parsed in order and matching dynamic blocks
+    // against same-kind queues lets the table dynamic claim the parsed
+    // table, leaving any preceding paragraphs to render as static.
+    const dynamicProseQueue: import("../../templates/types").BlockSpec[] = [];
+    const dynamicTableQueue: import("../../templates/types").BlockSpec[] = [];
+    const explicitStaticByIndex = new Map<number, import("../../templates/types").BlockSpec>();
+    for (const block of section.defBlocks) {
+      if (block.removed) continue;
+      if (block.kind === 'dynamic_table') dynamicTableQueue.push(block);
+      else if (block.kind === 'dynamic_prose' || block.kind === 'dynamic_diagram')
+        dynamicProseQueue.push(block);
+      else if (block.kind === 'static') explicitStaticByIndex.set(block.index, block);
+    }
+
+    const keys: string[] = [];
+    for (let i = 0; i < section.parsedBlocks.length; i++) {
+      const parsedBlock = section.parsedBlocks[i]!;
+
+      // 1. Definition explicitly marks this slot static — prefer the
+      //    baked overrideContent (definition.json is authoritative);
+      //    fall back to parsed docx content if the COE never set one.
+      const explicitStatic = explicitStaticByIndex.get(parsedBlock.index);
+      if (explicitStatic && explicitStatic.kind === 'static') {
+        const fromOverride = staticOverrideToMarkdown(explicitStatic.overrideContent);
+        const fromParsed = parsedBlockToMarkdown(parsedBlock);
+        const md = fromOverride.trim().length > 0 ? fromOverride : fromParsed;
+        if (md.trim().length === 0) {
+          explicitStaticByIndex.delete(parsedBlock.index);
+          continue;
+        }
+        const skey = `${STATIC_KEY_PREFIX}${explicitStatic.id}`;
+        keys.push(skey);
+        labels[skey] = section.heading.text;
+        sectionNums[skey] = num;
+        staticContent[skey] = md;
+        explicitStaticByIndex.delete(parsedBlock.index);
+        continue;
+      }
+
+      // 2. Try to match a same-kind dynamic block.
+      const queue = parsedBlock.kind === 'table' ? dynamicTableQueue : dynamicProseQueue;
+      const matched = queue.shift();
+      if (matched && matched.kind !== 'static') {
+        keys.push(matched.outputKey);
+        labels[matched.outputKey] = section.heading.text;
+        sectionNums[matched.outputKey] = num;
+        continue;
+      }
+
+      // 3. No dynamic claim — render the parsed block as static. This
+      //    keeps OLD definitions (which only persisted the dynamic
+      //    anchor) usable: every other parsed block falls in here.
+      const md = parsedBlockToMarkdown(parsedBlock);
+      if (md.trim().length === 0) continue;
+      const skey = `${STATIC_KEY_PREFIX}auto_${section.heading.level}_${section.heading.text}_${parsedBlock.index}`;
+      keys.push(skey);
+      labels[skey] = section.heading.text;
+      sectionNums[skey] = num;
+      staticContent[skey] = md;
+    }
+
+    // Any explicit static blocks beyond the parsed range — render from
+    // overrideContent only (no parsed source available).
+    for (const sBlock of explicitStaticByIndex.values()) {
+      if (sBlock.kind !== 'static') continue;
+      const md = staticOverrideToMarkdown(sBlock.overrideContent);
+      if (md.trim().length === 0) continue;
+      const skey = `${STATIC_KEY_PREFIX}${sBlock.id}`;
+      keys.push(skey);
+      labels[skey] = section.heading.text;
+      sectionNums[skey] = num;
+      staticContent[skey] = md;
+    }
+
+    // Any dynamic block whose kind didn't match a parsed block — surface
+    // it anyway so LLM output isn't silently dropped (e.g. the docx
+    // didn't have a table but the definition expects one).
+    for (const remaining of [...dynamicTableQueue, ...dynamicProseQueue]) {
+      if (remaining.kind === 'static') continue;
+      keys.push(remaining.outputKey);
+      labels[remaining.outputKey] = section.heading.text;
+      sectionNums[remaining.outputKey] = num;
+    }
+    // Push every section, even heading-only ones (no blocks). The renderer
+    // shows them as chapter dividers so the H1 above its H2 children
+    // doesn't disappear from the body.
+    groups.push({ title: section.heading.text, num, keys });
+  }
+
+  return {
+    documentTitle: definition.name || fallbackTitle,
+    groups,
+    labels,
+    sectionNums,
+    staticContent,
+  };
+}
+
+/**
+ * Pick the right schema:
+ *   1. ADD/ASDD stages must wait for the active template — the legacy
+ *      hardcoded ADD_GROUPS would otherwise flash on first paint with
+ *      sections that don't match the COE's template.
+ *   2. Other stage kinds use the legacy fallback synchronously.
+ *
+ * For ADD/ASDD we return an EMPTY_DYNAMIC_SCHEMA sentinel while the load
+ * is in flight. The editor renders a "Loading template…" placeholder
+ * (handled at the body) instead of generic legacy content.
+ */
+const EMPTY_DYNAMIC_SCHEMA: StageSchema = {
+  documentTitle: 'Loading template…',
+  groups: [],
+  labels: {},
+  sectionNums: {},
+  // Non-undefined `staticContent` flags this as a dynamic-schema shape so
+  // the body's `isDynamicSchema` check is true while we're loading and
+  // doesn't briefly fall into legacy renumbering branches.
+  staticContent: {},
+};
+
+function useEffectiveSchema(stage: StageDetail): StageSchema {
+  const fallback = schemaFor(stage.kind);
+  const tplKind =
+    stage.kind === 'pdd' ? 'add' : stage.kind === 'sdd' ? 'asdd' : null;
+  const [dynamic, setDynamic] = useState<StageSchema | null>(null);
+  useEffect(() => {
+    if (!tplKind) return;
+    let cancelled = false;
+    loadActiveTemplateWithParsed(tplKind)
+      .then((result) => {
+        if (cancelled || !result) return;
+        // One-shot diagnostic: surface what the parser sees so we can
+        // tell whether missing static cards are a parse problem or a
+        // render problem. Visible only in browser dev tools.
+        try {
+          // eslint-disable-next-line no-console
+          console.info(
+            '[DocumentEditor] parsed template sections',
+            result.parsedSections.map((s) => ({
+              level: s.heading.level,
+              text: s.heading.text,
+              synthetic: s.synthetic ?? false,
+              blocks: s.blocks.map((b) => ({
+                index: b.index,
+                kind: b.kind,
+                preview: b.preview,
+                textLen: b.text?.length ?? 0,
+              })),
+            })),
+          );
+        } catch {}
+        const schema = schemaFromDefinition(
+          result.active.definition,
+          result.parsedSections,
+          fallback.documentTitle,
+        );
+        if (schema.groups.length === 0) return;
+        setDynamic(schema);
+      })
+      .catch(() => {
+        // Template fetch failed — fall back to the empty dynamic schema
+        // so the user sees "Loading template…" rather than wrong legacy
+        // sections. A retry on next render will retry the fetch.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tplKind, fallback.documentTitle]);
+  if (tplKind) return dynamic ?? EMPTY_DYNAMIC_SCHEMA;
+  return fallback;
+}
+
 type Props = {
   stage: StageDetail;
   readOnly?: boolean;
 };
 
 export function DocumentEditor({ stage, readOnly = false }: Props) {
-  const schema = schemaFor(stage.kind);
+  const schema = useEffectiveSchema(stage);
 
   // Source of truth = per-section dict. Both the section-by-section flow
   // and the whole-doc editor derive from (and write back to) this map.
-  const [content, setContent] = useState<Record<string, string>>(() =>
-    normalize(stage.output?.content_json ?? {}, schema),
-  );
+  // Static keys are seeded from the template definition so reviewers can
+  // see the boilerplate inline; they're stripped on save.
+  const [content, setContent] = useState<Record<string, string>>(() => ({
+    ...(schema.staticContent ?? {}),
+    ...normalize(stage.output?.content_json ?? {}, schema),
+  }));
 
   // Per-section UI state.
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
+  const [pendingEditKey, setPendingEditKey] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [sectionIndexHidden, setSectionIndexHidden] = useState(false);
   const [sectionSavedAt, setSectionSavedAt] = useState<
     Record<string, Date>
   >({});
@@ -367,6 +669,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   const [isDirty, setIsDirty] = useState(false);
   const dirtyRef = useRef(false);
   const sectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const editStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sectionSaveInFlightRef = useRef(false);
   const sectionSaveDrainRef = useRef<Promise<void> | null>(null);
   const pendingSectionSaveRef = useRef<{
@@ -379,7 +682,22 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   useEffect(() => {
     return () => {
       if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
+      if (editStartTimerRef.current) clearTimeout(editStartTimerRef.current);
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (idleWindow.requestIdleCallback) {
+      const id = idleWindow.requestIdleCallback(preloadSectionEditorAssets, { timeout: 1200 });
+      return () => idleWindow.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(preloadSectionEditorAssets, 500);
+    return () => window.clearTimeout(id);
   }, []);
 
   // Pre-resolved content: image:// URLs replaced with signed bucket download URLs.
@@ -407,24 +725,47 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   // Only resets state when the user hasn't typed anything local — otherwise
   // we'd stomp on in-flight edits.
   useEffect(() => {
+    const staticSeed = schema.staticContent ?? {};
     if (!dirtyRef.current) {
-      const dict = normalize(stage.output?.content_json ?? {}, schema);
+      const dict = {
+        ...staticSeed,
+        ...normalize(stage.output?.content_json ?? {}, schema),
+      };
       setContent(dict);
+    } else if (Object.keys(staticSeed).length > 0) {
+      setContent((prev) => ({ ...prev, ...staticSeed }));
     }
   }, [stage.output?.id, stage.output?.version, schema]);
 
   // Compute visible group numbers and cascade to H2/H3 section numbers.
   // When a group is entirely hidden (e.g. ixp_taxonomy empty → group 7 gone),
   // subsequent groups renumber sequentially so the document stays contiguous.
-  const { displayGroupNums, dynamicSectionNums, dynamicDividerNums } = useMemo(() => {
+  //
+  // Dynamic templates (schema built from definition.json) come with stable
+  // outline numbers — every section is its own group, including H2/H3
+  // sub-sections, so the legacy renumbering would wrongly squash a sub-
+  // section like "1.1" into the second group's slot ("2"). When schema came
+  // from a TemplateDefinition, we pass through schema.sectionNums verbatim.
+  const isDynamicSchema = schema.staticContent != null;
+  const { displayGroupNums, dynamicGroupNums, dynamicSectionNums, dynamicDividerNums } = useMemo(() => {
     const groupVisible = (g: typeof schema.groups[0]) =>
-      g.keys.some((key) => !DROP_WHEN_EMPTY.has(key) || (content[key] ?? "").trim().length > 0);
+      g.keys.length === 0 ||
+      g.keys.some((key) => {
+        const value = content[key] ?? "";
+        if (isDeletedSectionValue(value)) return false;
+        if (isStaticKey(key) && value.trim().length === 0) return false;
+        return !DROP_WHEN_EMPTY.has(key) || value.trim().length > 0;
+      });
 
     // Sequential visible group number (only for groups that carry a static num)
     const gNums: Record<string, number> = {};
     let counter = 0;
     for (const g of schema.groups) {
       if (g.num == null || !groupVisible(g)) continue;
+      // For dynamic schemas, only top-level (H1, no dot) groups get a
+      // sequential header number — sub-section groups keep their
+      // template-defined num like "1.1" verbatim.
+      if (isDynamicSchema && g.num.includes(".")) continue;
       gNums[g.title] = ++counter;
     }
 
@@ -434,15 +775,36 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
       for (const key of g.keys) keyToGroup[key] = g;
     }
 
-    // Dynamic H2/H3 section numbers: strip old leading group digit, attach new one
     const sectNums: Record<string, string> = {};
-    for (const [key, origNum] of Object.entries(schema.sectionNums ?? {})) {
-      const g = keyToGroup[key];
-      if (!g) continue;
-      const gNum = gNums[g.title];
-      if (gNum == null) continue;
-      const dot = origNum.indexOf(".");
-      sectNums[key] = dot >= 0 ? `${gNum}${origNum.slice(dot)}` : String(gNum);
+    const dynamicGroupNums: Record<string, string> = {};
+    if (isDynamicSchema) {
+      // Dynamic template: recompute outline numbers from the visible groups
+      // so a reviewer-deleted section disappears and later sections close
+      // the numbering gap (1, 2, 3... / 6.3.1, 6.3.2...).
+      const counters = [0, 0, 0, 0, 0, 0];
+      for (const g of schema.groups) {
+        if (!groupVisible(g)) continue;
+        const original = g.num ?? "1";
+        const level = Math.min(Math.max(original.split(".").length, 1), counters.length);
+        for (let i = 0; i < level - 1; i++) {
+          if (counters[i]! === 0) counters[i] = 1;
+        }
+        counters[level - 1]!++;
+        for (let i = level; i < counters.length; i++) counters[i] = 0;
+        const nextNum = counters.slice(0, level).join(".");
+        dynamicGroupNums[groupRenderKey(g)] = nextNum;
+        for (const key of g.keys) sectNums[key] = nextNum;
+      }
+    } else {
+      // Legacy ADD path: strip old leading group digit, attach new one.
+      for (const [key, origNum] of Object.entries(schema.sectionNums ?? {})) {
+        const g = keyToGroup[key];
+        if (!g) continue;
+        const gNum = gNums[g.title];
+        if (gNum == null) continue;
+        const dot = origNum.indexOf(".");
+        sectNums[key] = dot >= 0 ? `${gNum}${origNum.slice(dot)}` : String(gNum);
+      }
     }
 
     // Dynamic divider numbers (e.g. "6.3" → new group num + ".3")
@@ -456,7 +818,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
       divNums[key] = dot >= 0 ? `${gNum}${div.num.slice(dot)}` : String(gNum);
     }
 
-    return { displayGroupNums: gNums, dynamicSectionNums: sectNums, dynamicDividerNums: divNums };
+    return { displayGroupNums: gNums, dynamicGroupNums, dynamicSectionNums: sectNums, dynamicDividerNums: divNums };
   }, [schema, content]);
 
   // ------------------- Per-section save ---------------------------------
@@ -468,7 +830,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     setSectionSaving((prev) => new Set(prev).add(keyForStatus));
     setError(null);
     try {
-      await saveStageOutput(stage.id, nextDict);
+      await saveStageOutput(stage.id, stripStaticKeys(nextDict));
       setSectionSavedAt((prev) => ({ ...prev, [keyForStatus]: new Date() }));
       return true;
     } catch (e) {
@@ -526,11 +888,9 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     }, 1500);
   }
 
-  function startEditing(key: string) {
-    if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
+  function openEditingSection(key: string) {
     setEditingKey(key);
     setEditingDraft(content[key] ?? "");
-    // Expand the section if it was collapsed so the editor is visible.
     setCollapsed((prev) => {
       if (!prev.has(key)) return prev;
       const n = new Set(prev);
@@ -539,11 +899,80 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     });
   }
 
+  function startEditing(key: string) {
+    // Static blocks are template-controlled; the review screen surfaces them
+    // for context only. Ignore edit attempts so reviewers can't accidentally
+    // type into a panel whose changes wouldn't persist.
+    if (isStaticKey(key)) return;
+    if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
+    if (editStartTimerRef.current) clearTimeout(editStartTimerRef.current);
+    preloadSectionEditorAssets();
+
+    const shouldStageEditorOpen = !sectionIndexHidden && editingKey == null && pendingEditKey == null;
+    if (!shouldStageEditorOpen) {
+      setPendingEditKey(null);
+      openEditingSection(key);
+      return;
+    }
+
+    setPendingEditKey(key);
+    setCollapsed((prev) => {
+      if (!prev.has(key)) return prev;
+      const n = new Set(prev);
+      n.delete(key);
+      return n;
+    });
+    editStartTimerRef.current = setTimeout(() => {
+      setPendingEditKey(null);
+      openEditingSection(key);
+    }, EDITOR_FOCUS_DELAY_MS);
+  }
+
+  async function deleteSection(key: string, label: string) {
+    if (readOnly || isStaticKey(key)) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(
+        `Delete "${label}" from this draft? It will be hidden in review and removed from the exported document.`,
+      )
+    ) {
+      return;
+    }
+
+    if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
+    if (editStartTimerRef.current) clearTimeout(editStartTimerRef.current);
+
+    const nextDict = { ...content, [key]: DELETED_SECTION_MARKER };
+    const preambleKey = PREAMBLE_FOR[key];
+    if (preambleKey) nextDict[preambleKey] = DELETED_SECTION_MARKER;
+
+    const owningGroup = schema.groups.find((g) => g.keys.includes(key));
+    const nonPreambleKeys = owningGroup?.keys.filter((k) => !k.endsWith("_preamble")) ?? [];
+    if (owningGroup?.introKey && nonPreambleKeys.length === 1) {
+      nextDict[owningGroup.introKey] = DELETED_SECTION_MARKER;
+    }
+
+    setContent(nextDict);
+    setCollapsed((prev) => {
+      const n = new Set(prev);
+      n.delete(key);
+      return n;
+    });
+    setEditingKey(null);
+    setPendingEditKey(null);
+    setEditingDraft("");
+    dirtyRef.current = true;
+    setIsDirty(true);
+    await queueLatestSectionSave(nextDict, key);
+  }
+
   function cancelEditing() {
     if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
+    if (editStartTimerRef.current) clearTimeout(editStartTimerRef.current);
     // Revert to the last persisted section text — `content[key]` is the
     // source of truth; the draft is a pending buffer only.
     setEditingKey(null);
+    setPendingEditKey(null);
     setEditingDraft("");
   }
 
@@ -570,6 +999,8 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     ? stage.status === "approved" ? "Read-only (approved)" : "Preview"
     : error
       ? "Save failed"
+    : pendingEditKey
+      ? "Opening editor"
     : editingKey
       ? "Editing section"
       : isDirty
@@ -586,6 +1017,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     let placeholders = 0;
     for (const val of Object.values(json)) {
       if (typeof val !== "string") continue;
+      if (isDeletedSectionValue(val)) continue;
       const c = countSectionIssues(val);
       gaps += c.gaps;
       placeholders += c.placeholders;
@@ -597,11 +1029,23 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     return schema.groups
       .map((group) => {
         const visibleKeys = group.keys.filter(
-          (key) =>
-            !DROP_WHEN_EMPTY.has(key) ||
-            (content[key] ?? "").trim().length > 0,
+          (key) => {
+            const value = content[key] ?? "";
+            if (isDeletedSectionValue(value)) return false;
+            // Hide static cards whose source-of-truth content is empty
+            // (e.g. blank paragraphs in the template). Better to omit
+            // them than to render a card with a "no content" placeholder.
+            if (isStaticKey(key) && value.trim().length === 0) {
+              return false;
+            }
+            return !DROP_WHEN_EMPTY.has(key) || value.trim().length > 0;
+          },
         );
-        const sectionKeys = visibleKeys.filter((key) => !key.endsWith("_preamble"));
+        // Static blocks are template-controlled; they don't contribute to
+        // the completion / gap counts that measure LLM-authored work.
+        const sectionKeys = visibleKeys.filter(
+          (key) => !key.endsWith("_preamble") && !isStaticKey(key),
+        );
         let gaps = 0;
         let placeholders = 0;
         let completed = 0;
@@ -616,8 +1060,16 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
         }
         return { group, visibleKeys, sectionKeys, gaps, placeholders, completed };
       })
-      .filter((item) => item.visibleKeys.length > 0);
-  }, [schema, content]);
+      // Dynamic schemas keep heading-only groups (chapters with no direct
+      // blocks, only sub-sections beneath them) so the H1 stays visible
+      // above its H2 children. A section whose own cards were deleted is
+      // dropped so numbering can close the gap.
+      .filter((item) =>
+        isDynamicSchema
+          ? item.visibleKeys.length > 0 || item.group.keys.length === 0
+          : item.visibleKeys.length > 0,
+      );
+  }, [schema, content, isDynamicSchema]);
   const totalSections = visibleGroups.reduce(
     (sum, item) => sum + item.sectionKeys.length,
     0,
@@ -629,6 +1081,8 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   const completionPct =
     totalSections > 0 ? Math.round((completedSections / totalSections) * 100) : 0;
   const attentionTotal = docHealth.gaps + docHealth.placeholders;
+  const sectionIndexAutoHidden = editingKey != null || pendingEditKey != null;
+  const showSectionIndex = !sectionIndexHidden && !sectionIndexAutoHidden;
 
   return (
     <div className="rounded-lg border border-line2 bg-gradient-to-br from-uipath-cloud/90 via-surface to-uipath-cloud/50 p-4 shadow-card sm:p-5">
@@ -667,32 +1121,48 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
               <span>{attentionTotal} item{attentionTotal !== 1 ? "s" : ""} need attention</span>
             </div>
           </div>
-          <div className="flex items-center gap-3">
-          <a
-            href={stageDocxUrl(stage.id)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:border-uipath-orange hover:text-uipath-orange"
-            download
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
-              <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
-              <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
-            </svg>
-            {stage.kind === "sdd" ? "Download ASDD" : "Download ADD"}
-          </a>
-          <div className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${
-            headerStatus === "View mode" || headerStatus === "Preview" || headerStatus === "Read-only (approved)"
-              ? "text-white/65"
-            : headerStatus.startsWith("Saved")
-                ? "text-emerald-100 bg-emerald-400/15"
-                : headerStatus === "Autosaving…"
-                  ? "text-uipath-orange animate-pulse"
-                  : "text-white/65"
-          }`}>
-            {isDirty && !readOnly && (
-              <span className="h-1.5 w-1.5 rounded-full bg-uipath-orange animate-pulse shrink-0" title="Unsaved changes" />
+          <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3">
+            {sectionIndexAutoHidden ? (
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-white/55">
+                <IndexPanelIcon className="h-3.5 w-3.5" />
+                Index hidden
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSectionIndexHidden((hidden) => !hidden)}
+                aria-pressed={!sectionIndexHidden}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-3 py-2 text-xs font-semibold text-white transition hover:border-uipath-orange hover:text-uipath-orange"
+              >
+                <IndexPanelIcon className="h-3.5 w-3.5" />
+                {sectionIndexHidden ? "Show index" : "Hide index"}
+              </button>
             )}
-            {headerStatus}
-          </div>
+            <a
+              href={stageDocxUrl(stage.id)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-4 py-2 text-xs font-semibold text-white transition hover:border-uipath-orange hover:text-uipath-orange"
+              download
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5" aria-hidden>
+                <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
+                <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
+              </svg>
+              {stage.kind === "sdd" ? "Download ASDD" : "Download ADD"}
+            </a>
+            <div className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${
+              headerStatus === "View mode" || headerStatus === "Preview" || headerStatus === "Read-only (approved)"
+                ? "text-white/65"
+              : headerStatus.startsWith("Saved")
+                  ? "text-emerald-100 bg-emerald-400/15"
+                  : headerStatus === "Autosaving…"
+                    ? "text-uipath-orange animate-pulse"
+                    : "text-white/65"
+            }`}>
+              {isDirty && !readOnly && (
+                <span className="h-1.5 w-1.5 rounded-full bg-uipath-orange animate-pulse shrink-0" title="Unsaved changes" />
+              )}
+              {headerStatus}
+            </div>
           </div>
         </div>
         <div className="h-1 bg-line2">
@@ -709,9 +1179,22 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
         </div>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-[240px_minmax(0,1fr)]">
-        <aside className="xl:sticky xl:top-24 xl:self-start">
-          <div className="rounded-lg border border-line2 bg-surface/95 p-3 shadow-sm">
+      <div
+        className={`document-editor-layout ${
+          showSectionIndex
+            ? "document-editor-layout--with-index"
+            : "document-editor-layout--without-index"
+        }`}
+      >
+        <aside
+          className={`document-editor-index ${
+            showSectionIndex
+              ? "document-editor-index--visible"
+              : "document-editor-index--hidden"
+          }`}
+          aria-hidden={!showSectionIndex}
+        >
+          <div className="document-editor-index-inner rounded-lg border border-line2 bg-surface/95 p-3 shadow-sm">
             <div className="mb-3 flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-uipath-muted">
                 Section Index
@@ -721,14 +1204,24 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
               </span>
             </div>
             <nav className="space-y-1">
-              {visibleGroups.map(({ group, gaps, placeholders }) => {
-                const groupNum = displayGroupNums[group.title];
+              {visibleGroups
+                // The index is a chapter list — show only top-level (H1)
+                // entries. Sub-sections still render in the body but
+                // crowd the index with 1.1, 1.2, 3.1 noise.
+                .filter(({ group }) =>
+                  isDynamicSchema ? !(group.num ?? "").includes(".") : true,
+                )
+                .map(({ group, gaps, placeholders }) => {
+                const groupNum = isDynamicSchema
+                  ? dynamicGroupNums[groupRenderKey(group)] ?? group.num
+                  : displayGroupNums[group.title]?.toString();
                 const issueCount = gaps + placeholders;
                 const groupId = documentGroupId(group.title);
                 return (
                   <a
-                    key={group.title}
+                    key={`${group.num ?? ""}|${group.title}`}
                     href={documentGroupHref(groupId)}
+                    tabIndex={showSectionIndex ? undefined : -1}
                     className="group flex items-center gap-2 rounded-md px-2 py-2 text-xs text-uipath-muted transition hover:bg-uipath-orangeSoft/40 hover:text-uipath-ink"
                   >
                     <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-uipath-cloud text-[10px] font-bold text-uipath-orange group-hover:bg-uipath-orange group-hover:text-white">
@@ -748,46 +1241,70 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
         </aside>
 
         <div className="min-w-0 space-y-6">
+          {isDynamicSchema && schema.groups.length === 0 && (
+            <div className="flex items-center justify-center rounded-lg border border-dashed border-uipath-line bg-surface px-4 py-12 text-sm text-uipath-muted">
+              Loading template…
+            </div>
+          )}
           {visibleGroups.map(({ group, visibleKeys, gaps, placeholders, completed, sectionKeys }) => {
+            // Chapter dividers — H1s with no direct blocks (only H2/H3
+            // children below them) show as a slim header band so the
+            // outline stays visible without an empty progress card.
+            const isChapterOnly = isDynamicSchema && visibleKeys.length === 0;
             return (
             <section
-              key={group.title}
+              key={`${group.num ?? ""}|${group.title}`}
               id={documentGroupId(group.title)}
               className="scroll-mt-28"
             >
-              <div className="mb-3 overflow-hidden rounded-lg border border-line2 bg-surface shadow-sm">
+              <div className={`mb-3 overflow-hidden rounded-lg border border-line2 bg-surface shadow-sm ${isChapterOnly ? "" : ""}`}>
                 <div className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-l-uipath-orange px-4 py-3">
                   <div className="min-w-0">
                     <h4 className="truncate text-xs font-bold uppercase tracking-[0.18em] text-uipath-muted">
-                      {displayGroupNums[group.title] != null && (
-                        <span className="mr-1.5 text-uipath-orange">{displayGroupNums[group.title]}.</span>
+                      {isDynamicSchema ? (
+                        (dynamicGroupNums[groupRenderKey(group)] ?? group.num) && (
+                          <span className="mr-1.5 text-uipath-orange">
+                            {dynamicGroupNums[groupRenderKey(group)] ?? group.num}
+                          </span>
+                        )
+                      ) : (
+                        displayGroupNums[group.title] != null && (
+                          <span className="mr-1.5 text-uipath-orange">{displayGroupNums[group.title]}.</span>
+                        )
                       )}
                       {group.title}
                     </h4>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-uipath-muted/80">
-                      <span>{completed}/{sectionKeys.length} complete</span>
-                      {(gaps > 0 || placeholders > 0) && (
-                        <>
-                          {gaps > 0 && <span>{gaps} gap{gaps !== 1 ? "s" : ""}</span>}
-                          {placeholders > 0 && <span>{placeholders} TBD</span>}
-                        </>
-                      )}
+                    {!isChapterOnly && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-uipath-muted/80">
+                        <span>{completed}/{sectionKeys.length} complete</span>
+                        {(gaps > 0 || placeholders > 0) && (
+                          <>
+                            {gaps > 0 && <span>{gaps} gap{gaps !== 1 ? "s" : ""}</span>}
+                            {placeholders > 0 && <span>{placeholders} TBD</span>}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {!isChapterOnly && (
+                    <div className="h-2 w-28 overflow-hidden rounded-full bg-uipath-cloud">
+                      <div
+                        className="h-full rounded-full bg-uipath-orange"
+                        style={{
+                          width: sectionKeys.length
+                            ? `${Math.round((completed / sectionKeys.length) * 100)}%`
+                            : "0%",
+                        }}
+                      />
                     </div>
-                  </div>
-                  <div className="h-2 w-28 overflow-hidden rounded-full bg-uipath-cloud">
-                    <div
-                      className="h-full rounded-full bg-uipath-orange"
-                      style={{
-                        width: sectionKeys.length
-                          ? `${Math.round((completed / sectionKeys.length) * 100)}%`
-                          : "0%",
-                      }}
-                    />
-                  </div>
+                  )}
                 </div>
               </div>
               {/* Group-level intro paragraph (H1 text before first H2) */}
-              {group.introKey && (content[group.introKey] ?? "").trim().length > 0 && (() => {
+              {group.introKey &&
+                (content[group.introKey] ?? "").trim().length > 0 &&
+                !isDeletedSectionValue(content[group.introKey]) &&
+                (() => {
                 const introKey = group.introKey!;
                 const resolvedIntro = fixTableSeparators(resolvedContent[introKey] ?? content[introKey] ?? "");
                 const isIntroEditing = editingKey === introKey;
@@ -825,11 +1342,13 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                     </div>
                     <div className="px-5 py-4">
                       {isIntroEditing ? (
-                        <SectionEditor
-                          value={editingDraft}
-                          onChange={(v) => onSectionEditChange(introKey, v)}
-                          height={140}
-                        />
+                        <div className="document-section-editor-shell">
+                          <SectionEditor
+                            value={editingDraft}
+                            onChange={(v) => onSectionEditChange(introKey, v)}
+                            height={140}
+                          />
+                        </div>
                       ) : (
                         <div className="prose prose-sm dark:prose-invert max-w-none streamdown-live">
                           <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>
@@ -846,7 +1365,13 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                   // Preamble keys are rendered inside their parent's card — skip as standalone
                   .filter((key) => !key.endsWith("_preamble"))
                   .map((key) => {
-                  const secNum = dynamicSectionNums[key];
+                  const isStatic = isStaticKey(key);
+                  // Dynamic schemas put the section number on the group
+                  // header — repeating it on every card would just be noise
+                  // since each card belongs to exactly one section.
+                  const secNum = isDynamicSchema
+                    ? undefined
+                    : (dynamicSectionNums[key] ?? schema.sectionNums?.[key]);
                   const label = schema.labels[key] ?? key;
                   const isCollapsed = collapsed.has(key);
                   const isEditing = editingKey === key;
@@ -913,25 +1438,43 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                                 {label}
                               </span>
                             </button>
-                            {!readOnly && <IssueBadge text={body} onClick={() => startEditing(key)} />}
-                            {readOnly && <IssueBadge text={body} />}
+                            {!isStatic && !readOnly && <IssueBadge text={body} onClick={() => startEditing(key)} />}
+                            {!isStatic && readOnly && <IssueBadge text={body} />}
+                            {isStatic && (
+                              <span className="rounded-full border border-uipath-navy/30 bg-uipath-navy/5 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-uipath-navy">
+                                Template
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="text-[11px] text-uipath-muted">
-                              {saving ? "Saving…" : savedAt ? `Saved ${savedAt.toLocaleTimeString()}` : ""}
+                              {isStatic ? "" : saving ? "Saving…" : savedAt ? `Saved ${savedAt.toLocaleTimeString()}` : ""}
                             </span>
-                            {!readOnly && !anyEditing && (
-                              <button
-                                type="button"
-                                onClick={() => startEditing(key)}
-                                aria-label={`Edit ${label}`}
-                                title="Edit section"
-                                className="inline-flex items-center justify-center w-7 h-7 rounded-md text-uipath-muted hover:text-uipath-orange hover:bg-uipath-orangeSoft/40 transition-colors"
-                              >
-                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden>
-                                  <path d="M2.695 14.763l-1.262 3.154a.5.5 0 00.65.65l3.155-1.262a4 4 0 001.343-.885L17.5 5.5a2.121 2.121 0 00-3-3L3.58 13.42a4 4 0 00-.885 1.343z" />
-                                </svg>
-                              </button>
+                            {!readOnly && !isStatic && !anyEditing && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startEditing(key)}
+                                  aria-label={`Edit ${label}`}
+                                  title="Edit section"
+                                  className="inline-flex items-center justify-center w-7 h-7 rounded-md text-uipath-muted hover:text-uipath-orange hover:bg-uipath-orangeSoft/40 transition-colors"
+                                >
+                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden>
+                                    <path d="M2.695 14.763l-1.262 3.154a.5.5 0 00.65.65l3.155-1.262a4 4 0 001.343-.885L17.5 5.5a2.121 2.121 0 00-3-3L3.58 13.42a4 4 0 00-.885 1.343z" />
+                                  </svg>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void deleteSection(key, label)}
+                                  aria-label={`Delete ${label}`}
+                                  title="Delete section"
+                                  className="inline-flex items-center justify-center w-7 h-7 rounded-md text-uipath-muted hover:text-uipath-danger hover:bg-uipath-danger/10 transition-colors"
+                                >
+                                  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4" aria-hidden>
+                                    <path fillRule="evenodd" d="M8.75 1A2.75 2.75 0 006 3.75V4H3.75a.75.75 0 000 1.5h.3l.8 10.403A3 3 0 007.842 18h4.316a3 3 0 002.991-2.097l.8-10.403h.301a.75.75 0 000-1.5H14v-.25A2.75 2.75 0 0011.25 1h-2.5zM7.5 4v-.25c0-.69.56-1.25 1.25-1.25h2.5c.69 0 1.25.56 1.25 1.25V4h-5zm1 4.25a.75.75 0 011.5 0v6a.75.75 0 01-1.5 0v-6zm3.5-.75a.75.75 0 00-.75.75v6a.75.75 0 001.5 0v-6A.75.75 0 0012 7.5z" clipRule="evenodd" />
+                                  </svg>
+                                </button>
+                              </>
                             )}
                             {anyEditing && (
                               <>
@@ -971,11 +1514,13 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                                 </div>
                                 <div className="px-5 pb-4">
                                   {isPreambleEditing ? (
-                                    <SectionEditor
-                                      value={editingDraft}
-                                      onChange={(v) => onSectionEditChange(preambleKey, v)}
-                                      height={180}
-                                    />
+                                    <div className="document-section-editor-shell">
+                                      <SectionEditor
+                                        value={editingDraft}
+                                        onChange={(v) => onSectionEditChange(preambleKey, v)}
+                                        height={180}
+                                      />
+                                    </div>
                                   ) : (
                                     <div className="prose prose-sm dark:prose-invert max-w-none streamdown-live">
                                       <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>
@@ -990,11 +1535,13 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                             {/* ── Main section content ── */}
                             <div className="px-5 py-6">
                               {isEditing ? (
-                                <SectionEditor
-                                  value={editingDraft}
-                                  onChange={(v) => onSectionEditChange(key, v)}
-                                  height={360}
-                                />
+                                <div className="document-section-editor-shell">
+                                  <SectionEditor
+                                    value={editingDraft}
+                                    onChange={(v) => onSectionEditChange(key, v)}
+                                    height={360}
+                                  />
+                                </div>
                               ) : (
                                 <div className="prose prose-sm dark:prose-invert max-w-none prose-headings:text-uipath-ink prose-p:leading-7 prose-li:my-1 prose-ul:my-3 streamdown-live">
                                   <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>
@@ -1026,6 +1573,11 @@ function normalize(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of Object.keys(schema.labels)) {
+    // Static blocks are sourced from the active template's parsed content,
+    // not from stage.content_json. If we normalize them here, undefined
+    // stage values overwrite schema.staticContent with "", and the review
+    // page hides the template boilerplate entirely.
+    if (isStaticKey(key)) continue;
     const v = obj[key];
     out[key] = typeof v === "string" ? v : v == null ? "" : JSON.stringify(v);
   }
@@ -1040,4 +1592,22 @@ function documentGroupHref(id: string): string {
   if (typeof window === "undefined") return `#${id}`;
   const { pathname, search } = window.location;
   return `${pathname}${search}#${id}`;
+}
+
+function IndexPanelIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 20 20"
+      fill="currentColor"
+      className={className}
+      aria-hidden
+    >
+      <path
+        fillRule="evenodd"
+        d="M4 4.75A1.75 1.75 0 015.75 3h8.5A1.75 1.75 0 0116 4.75v10.5A1.75 1.75 0 0114.25 17h-8.5A1.75 1.75 0 014 15.25V4.75zM5.5 5v10h2.75V5H5.5zm4.25 0v10h4.75V5H9.75z"
+        clipRule="evenodd"
+      />
+    </svg>
+  );
 }

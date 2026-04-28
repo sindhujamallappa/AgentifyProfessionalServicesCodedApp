@@ -61,6 +61,76 @@ function PanelFallback() {
   );
 }
 
+const RESTART_STALE_GUARD_MS = 20_000;
+
+function parseMaybeTime(value?: string | null): number {
+  if (!value) return Number.NaN;
+  return Date.parse(value);
+}
+
+function isRestartVisibleOnSummary(s: StageSummary, requestedAt: number): boolean {
+  const startedAt = parseMaybeTime(s.started_at);
+  if (s.status === "running" && (!Number.isFinite(startedAt) || startedAt >= requestedAt - 1_000)) {
+    return true;
+  }
+
+  const completedAt = parseMaybeTime(s.completed_at);
+  if (
+    (s.status === "awaiting_review" || s.status === "approved" || s.status === "failed") &&
+    Number.isFinite(completedAt) &&
+    completedAt >= requestedAt - 1_000
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function isRestartVisibleOnDetail(s: StageDetail, requestedAt: number): boolean {
+  const startedAt = parseMaybeTime(s.started_at);
+  if (s.status === "running" && (!Number.isFinite(startedAt) || startedAt >= requestedAt - 1_000)) {
+    return true;
+  }
+
+  const completedAt = parseMaybeTime(s.completed_at);
+  if (
+    (s.status === "awaiting_review" || s.status === "approved" || s.status === "failed") &&
+    Number.isFinite(completedAt) &&
+    completedAt >= requestedAt - 1_000
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function keepOptimisticRestart(job: Job, guards: Map<string, number>): Job {
+  if (guards.size === 0) return job;
+  const now = Date.now();
+  let changed = false;
+  const stages = job.stages.map((s) => {
+    const requestedAt = guards.get(s.id);
+    if (!requestedAt) return s;
+    if (isRestartVisibleOnSummary(s, requestedAt)) {
+      if (s.status !== "running") guards.delete(s.id);
+      return s;
+    }
+    if (now - requestedAt > RESTART_STALE_GUARD_MS) {
+      guards.delete(s.id);
+      return s;
+    }
+    changed = true;
+    return {
+      ...s,
+      status: "running" as const,
+      started_at: new Date(requestedAt).toISOString(),
+      completed_at: null,
+      error: null,
+    };
+  });
+  return changed ? { ...job, status: "running", stages } : job;
+}
+
 // Labels for the per-stage download buttons in the Hero. Keys must
 // match a stage `kind` in the backend. Adding a new downloadable
 // stage = add an entry here + extend the kinds array in the Hero.
@@ -118,6 +188,7 @@ export default function JobDetailPage() {
   const [orphanStages, setOrphanStages] = useState<Set<string>>(() => new Set());
   const [dismissedOrphans, setDismissedOrphans] = useState<Set<string>>(() => new Set());
   const lastPingedAt = useRef<Map<string, number>>(new Map());
+  const restartRequestedAtRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     fetchHealth()
@@ -196,6 +267,9 @@ export default function JobDetailPage() {
   const onRestartOrphan = useCallback(
     async (stageId: string) => {
       setError(null);
+      const requestedAt = Date.now();
+      const startedAt = new Date(requestedAt).toISOString();
+      restartRequestedAtRef.current.set(stageId, requestedAt);
       setOrphanStages((prev) => {
         const next = new Set(prev);
         next.delete(stageId);
@@ -210,7 +284,7 @@ export default function JobDetailPage() {
                   ? {
                       ...s,
                       status: "running" as const,
-                      started_at: new Date().toISOString(),
+                      started_at: startedAt,
                       completed_at: null,
                       error: null,
                     }
@@ -223,12 +297,14 @@ export default function JobDetailPage() {
       try {
         await restartStage(stageId);
       } catch (e) {
+        restartRequestedAtRef.current.delete(stageId);
         setError(e instanceof Error ? e.message : String(e));
+        void handleRefresh();
       } finally {
         setRestarting(false);
       }
     },
-    [],
+    [handleRefresh],
   );
 
   const onApprove = async () => {
@@ -280,6 +356,9 @@ export default function JobDetailPage() {
       if (!stage) return;
       if (confirmMessage && !window.confirm(confirmMessage)) return;
       const stageId = stage.id;
+      const requestedAt = Date.now();
+      const startedAt = new Date(requestedAt).toISOString();
+      restartRequestedAtRef.current.set(stageId, requestedAt);
       setError(null);
       setStage((prev) =>
         prev && prev.id === stageId
@@ -288,7 +367,7 @@ export default function JobDetailPage() {
               status: "running",
               error: null,
               output: null,
-              started_at: new Date().toISOString(),
+              started_at: startedAt,
               completed_at: null,
             }
           : prev,
@@ -302,7 +381,7 @@ export default function JobDetailPage() {
                   ? {
                       ...s,
                       status: "running" as const,
-                      started_at: new Date().toISOString(),
+                      started_at: startedAt,
                       completed_at: null,
                       error: null,
                     }
@@ -315,12 +394,14 @@ export default function JobDetailPage() {
       try {
         await restartStage(stageId);
       } catch (e) {
+        restartRequestedAtRef.current.delete(stageId);
         setError(e instanceof Error ? e.message : String(e));
+        void handleRefresh();
       } finally {
         setRestarting(false);
       }
     },
-    [stage],
+    [handleRefresh, stage],
   );
 
   // Start a brand-new job using the same source file. Redirects to the
@@ -379,15 +460,16 @@ export default function JobDetailPage() {
       () => {},
       {
         onJob: (j) => {
-          setJob(j);
+          const nextJob = keepOptimisticRestart(j, restartRequestedAtRef.current);
+          setJob(nextJob);
           setError(null);
           // Pick the active stage on the first tick. User-driven
           // selection via onSelectStage afterwards is preserved.
           setActiveStageId((curr) => {
             if (curr) return curr;
             const current =
-              j.stages.find((s) => s.status !== "approved") ??
-              j.stages[j.stages.length - 1];
+              nextJob.stages.find((s) => s.status !== "approved") ??
+              nextJob.stages[nextJob.stages.length - 1];
             return current?.id ?? null;
           });
         },
@@ -415,7 +497,19 @@ export default function JobDetailPage() {
     let cancelled = false;
     getStage(activeStageId)
       .then((s) => {
-        if (!cancelled) setStage(s);
+        if (cancelled) return;
+        const restartRequestedAt = restartRequestedAtRef.current.get(activeStageId);
+        if (
+          restartRequestedAt &&
+          !isRestartVisibleOnDetail(s, restartRequestedAt) &&
+          Date.now() - restartRequestedAt <= RESTART_STALE_GUARD_MS
+        ) {
+          return;
+        }
+        if (restartRequestedAt && isRestartVisibleOnDetail(s, restartRequestedAt)) {
+          restartRequestedAtRef.current.delete(activeStageId);
+        }
+        setStage(s);
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -1383,7 +1477,7 @@ function RunningStageCard({
       <section className="flex items-center gap-4 rounded-lg border border-line2 bg-surface px-6 py-5 shadow-card">
         <div className="h-10 w-10 shrink-0 animate-spin rounded-full border-2 border-uipath-line border-t-uipath-orange" />
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold text-uipath-ink">Agent is running…</h2>
+          <h2 className="text-base font-semibold text-uipath-ink">Agent is loading…</h2>
           <p className="mt-0.5 truncate text-sm text-uipath-muted">{runningSubtitle(kind)}</p>
         </div>
         <div className="shrink-0 text-right">

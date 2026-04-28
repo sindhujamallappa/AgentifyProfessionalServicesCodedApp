@@ -1,10 +1,10 @@
 import {
-  ADD_PROMPT_VERSION,
-  ADD_SECTION_KEYS,
-  ADD_SECTIONS,
-  buildAddSystemPrompt,
-  buildAddUserPrompt,
-} from '../prompts/add';
+  buildSystemPromptFromDefinition,
+  buildUserPromptFromSource,
+  enumerateDynamicBlocks,
+  type DynamicBlockHandle,
+  type ImageRef,
+} from '../prompts/builder';
 import type { LlmCompletionResult } from '../uipath/llmGateway';
 import { chatComplete } from '../uipath/llmGateway';
 import {
@@ -13,23 +13,27 @@ import {
   stageContentMdPath,
   uploadText,
 } from '../uipath/buckets';
+import { loadActiveTemplate } from '../uipath/dataAdapter';
 import { getEntityRepo } from '../uipath/entities';
 import { extractSource } from '../export/sourceExtract';
 import { safeParseJson } from '../uipath/jsonParsing';
 import { uploadArtifact } from '../uipath/buckets';
 import { rawArtifactPath } from '../uipath/buckets';
-import type { ImageRef } from '../prompts/add';
+import { sanitizeMermaidMarkdown } from '../shared/mermaid';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
 const MAX_SOURCE_CHARS = 60_000;
-const MAX_PROMPT_CHARS = 12_000;
+const MAX_PROMPT_CHARS = MAX_SOURCE_CHARS;
 
 export const addStageDefinition: StageDefinition = {
   kind: 'pdd',
   label: 'ADD',
   requiresApproval: true,
   outputFormat: 'docx',
-  promptRef: { module: 'add', version: ADD_PROMPT_VERSION },
+  // Filled in lazily from the active template's promptVersion. The static
+  // value here is a fallback only used if telemetry inspects this before the
+  // first run loads a definition (rare).
+  promptRef: { module: 'add', version: 'template-driven' },
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
     yield { type: 'section_started', name: 'source', index: 0, total: 2 };
@@ -39,8 +43,20 @@ export const addStageDefinition: StageDefinition = {
     yield { type: 'section_completed', name: 'source', index: 0, total: 2 };
     yield { type: 'section_started', name: 'llm', index: 1, total: 2 };
 
+    // Load the active ADD template definition. The empty-state UI gate on the
+    // home page should prevent reaching this point without a template, but
+    // we surface a clear error if it slips through anyway.
+    const active = await loadActiveTemplate('add');
+    if (!active) {
+      throw new Error(
+        'No active ADD template configured. Ask an admin to upload + activate one in Templates.',
+      );
+    }
+    const definition = active.definition;
+    const promptVersion = definition.promptVersion;
+
     const project = await repo.projects.byId(input.projectId);
-    const userPrompt = buildAddUserPrompt({
+    const userPrompt = buildUserPromptFromSource({
       sourceExcerpt,
       maxSourceChars: MAX_PROMPT_CHARS,
     });
@@ -48,20 +64,34 @@ export const addStageDefinition: StageDefinition = {
     // ── Chunked generation ─────────────────────────────────────────────
     // The UiPath Gateway's upstream HttpClient.Timeout is ~290s, and Claude
     // output caps around ~8k tokens before the gateway cuts the read. A
-    // single call for all 26 sections routinely truncates mid-JSON, which
-    // is why exports were missing content. Split the 26 sections into two
-    // halves, run each as its own call, then merge the resulting JSON.
-    const splitAt = Math.floor(ADD_SECTIONS.length / 2);
-    const chunks = [
-      {
-        sections: ADD_SECTIONS.slice(0, splitAt),
-        label: `first half (sections 1-${splitAt})`,
-      },
-      {
-        sections: ADD_SECTIONS.slice(splitAt),
-        label: `second half (sections ${splitAt + 1}-${ADD_SECTIONS.length})`,
-      },
-    ];
+    // single call for all dynamic blocks routinely truncates mid-JSON, which
+    // is why exports were missing content. Split the dynamic blocks into
+    // two halves, run each as its own call, then merge the resulting JSON.
+    const dynamicBlocks = enumerateDynamicBlocks(definition);
+    const allKeys = dynamicBlocks.map((h) => h.block.outputKey);
+    const keystrokeBlock = findKeystrokeBlock(dynamicBlocks);
+    if (allKeys.length === 0) {
+      throw new Error(
+        `Active ADD template "${definition.name}" has no dynamic blocks. ` +
+          'Mark at least one block as Dynamic before activating it.',
+      );
+    }
+    const chunks =
+      allKeys.length === 1
+        ? [{ outputKeys: allKeys, label: 'all blocks (1 block)' }]
+        : (() => {
+            const splitAt = Math.ceil(allKeys.length / 2);
+            return [
+              {
+                outputKeys: allKeys.slice(0, splitAt),
+                label: `first half (blocks 1-${splitAt})`,
+              },
+              {
+                outputKeys: allKeys.slice(splitAt),
+                label: `second half (blocks ${splitAt + 1}-${allKeys.length})`,
+              },
+            ];
+          })();
 
     // Fire both chunk LLM calls in parallel — they're independent requests
     // and the wall-clock cost is now max(latencies) instead of the sum.
@@ -69,10 +99,20 @@ export const addStageDefinition: StageDefinition = {
     // completion resolves, so persistence isn't gated on the slower chunk.
     const completions: LlmCompletionResult[] = await Promise.all(
       chunks.map(async (chunk, i) => {
-        const systemPrompt = buildAddSystemPrompt({
+        const systemPrompt = buildSystemPromptFromDefinition(definition, {
           ...(project?.name ? { projectName: project.name } : {}),
-          ...(images.length > 0 ? { images } : {}),
-          sectionSubset: chunk.sections,
+          ...(images.length > 0 &&
+          keystrokeBlock &&
+          chunk.outputKeys.includes(keystrokeBlock.block.outputKey)
+            ? {
+                images,
+                imageTarget: {
+                  outputKey: keystrokeBlock.block.outputKey,
+                  sectionHeading: keystrokeBlock.section.heading.text,
+                },
+              }
+            : {}),
+          blockSubset: { outputKeys: chunk.outputKeys },
           chunkLabel: chunk.label,
         });
         console.log(
@@ -100,7 +140,7 @@ export const addStageDefinition: StageDefinition = {
         await repo.llmRuns.insert({
           stageId: input.stageId,
           model: completion.model,
-          promptVersion: `${ADD_PROMPT_VERSION}-chunk${i + 1}`,
+          promptVersion: `${promptVersion}-chunk${i + 1}`,
           inputTokens: completion.usage.inputTokens,
           outputTokens: completion.usage.outputTokens,
           latencyMs: completion.latencyMs,
@@ -120,10 +160,10 @@ export const addStageDefinition: StageDefinition = {
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
       const completion = completions[i]!;
-      const chunkKeys = chunk.sections.map((s) => s.key);
+      const chunkKeys = chunk.outputKeys;
       const chunkJson = safeParseJson(completion.text, {
         keys: chunkKeys,
-        fallbackFirstKey: chunkKeys[0] ?? 'document_version_history',
+        fallbackFirstKey: chunkKeys[0] ?? 'unknown',
       });
       for (const [k, v] of Object.entries(chunkJson)) {
         const trimmed = (v ?? '').trim();
@@ -135,36 +175,36 @@ export const addStageDefinition: StageDefinition = {
       }
     }
 
-    // Backfill any canonical keys neither chunk produced so the editor
-    // always has the full section list.
+    // Backfill any output keys neither chunk produced so the editor always
+    // has the full block list (per the definition).
     const sections: Record<string, string> = {};
-    for (const key of ADD_SECTION_KEYS) {
+    for (const key of allKeys) {
       sections[key] = merged[key] ?? '';
     }
+    sanitizeGeneratedDiagramBlocks(sections, dynamicBlocks);
 
-    // Post-processors (mirror backend): drop empty-string-by-design keys +
-    // inject screenshot URLs into the keystrokes table for images the LLM
-    // didn't cite. Then deterministically attach any remaining uncited
-    // images to the best-match section using caption-based routing —
-    // Claude reliably ignores the image-placement rules, so this is the
-    // safety net that keeps screenshots from ending up as placeholders.
+    // Screenshots belong only to the Keystroke Steps block. The LLM sees
+    // image URLs only for that block's chunk, and this final pass enforces
+    // the same contract before review/export.
     if (images.length > 0) {
-      sections.keystrokes_as_is = injectSnapshotsIntoKeystrokes(
-        sections.keystrokes_as_is ?? '',
+      const attached = attachImagesToKeystrokesOnly(
+        sections,
         images,
+        keystrokeBlock?.block.outputKey,
       );
-      const attached = attachImagesToSections(sections, images);
-      console.log(`[add] image binding: ${attached}/${images.length} images attached to sections`);
+      console.log(
+        `[add] image binding: ${attached}/${images.length} images attached to ${keystrokeBlock?.block.outputKey ?? 'no keystroke block'}`,
+      );
     }
 
     const filledKeys = Object.values(sections).filter((v) => v.trim().length > 0).length;
-    const contentMd = stitchSectionsMarkdown(sections);
+    const contentMd = stitchSectionsMarkdownDynamic(sections, definition);
     const contentJsonStr = JSON.stringify(sections);
     const totalIn = completions.reduce((n, c) => n + c.usage.inputTokens, 0);
     const totalOut = completions.reduce((n, c) => n + c.usage.outputTokens, 0);
     const totalMs = completions.reduce((n, c) => n + c.latencyMs, 0);
     console.log(
-      `[add] merged: filledKeys=${filledKeys}/${ADD_SECTION_KEYS.length}  mdLen=${contentMd.length}  jsonLen=${contentJsonStr.length}  chunks=${completions.length}  tokens=in${totalIn}/out${totalOut}  ${totalMs}ms`,
+      `[add] merged: filledKeys=${filledKeys}/${allKeys.length}  mdLen=${contentMd.length}  jsonLen=${contentJsonStr.length}  chunks=${completions.length}  tokens=in${totalIn}/out${totalOut}  ${totalMs}ms`,
     );
 
     // Data Fabric MULTILINE_TEXT fields are capped at 10,000 chars. Park the
@@ -207,7 +247,7 @@ export const addStageDefinition: StageDefinition = {
           bucketPath: jsonPath,
           mimeType: 'application/json',
         },
-        summary: `Generated ${filledKeys}/${ADD_SECTION_KEYS.length} ADD sections.`,
+        summary: `Generated ${filledKeys}/${allKeys.length} ADD sections.`,
       },
     };
   },
@@ -369,125 +409,86 @@ function isMdTableRow(line: string): boolean {
   return trimmed.startsWith('|') && trimmed.endsWith('|');
 }
 
-/* ────────────────────────────────────────────────────────────────────
-   Smart image → section binding. Port of the reference backend's
-   _IMAGE_SECTION_RULES + _attach_images_to_sections. Claude usually
-   ignores the image-placement instructions in the system prompt, so
-   this runs AFTER the LLM returns and guarantees every screenshot
-   lands in a real section rather than appearing as a front-page
-   placeholder.
-   ──────────────────────────────────────────────────────────────────── */
+function findKeystrokeBlock(blocks: DynamicBlockHandle[]): DynamicBlockHandle | undefined {
+  let best: { handle: DynamicBlockHandle; score: number } | undefined;
+  for (const handle of blocks) {
+    const { block, section } = handle;
+    const heading = section.heading.text.toLowerCase();
+    const outputKey = block.outputKey.toLowerCase();
+    const rules = (block.rules ?? '').toLowerCase();
+    const columns =
+      block.kind === 'dynamic_table'
+        ? block.columns.map((c) => c.name.toLowerCase()).join(' ')
+        : '';
+    const haystack = `${heading} ${outputKey} ${rules} ${columns}`;
 
-/** Keyword → ADD section key, scanned in priority order. First match wins. */
-const IMAGE_SECTION_RULES: ReadonlyArray<readonly [string, string]> = [
-  ['to-be process map', 'to_be_functional_map'],
-  ['to be process map', 'to_be_functional_map'],
-  ['to-be functional', 'to_be_functional_map'],
-  ['to be functional', 'to_be_functional_map'],
-  ['as-is process map', 'as_is_process_map'],
-  ['as is process map', 'as_is_process_map'],
-  ['process map', 'as_is_process_map'],
-  ['flowchart', 'as_is_process_map'],
-  ['flow diagram', 'as_is_process_map'],
-  ['swim lane', 'as_is_process_map'],
-  ['swimlane', 'as_is_process_map'],
-  ['to-be', 'process_overview_to_be'],
-  ['to be process', 'process_overview_to_be'],
-  ['future state', 'process_overview_to_be'],
-  ['applications used', 'applications_used'],
-  ['application', 'applications_used'],
-  ['login', 'applications_used'],
-  ['home screen', 'applications_used'],
-  ['dashboard', 'applications_used'],
-  ['keystroke', 'keystrokes_as_is'],
-  ['steps', 'keystrokes_as_is'],
-  ['step-by-step', 'keystrokes_as_is'],
-  ['as-is process description', 'keystrokes_as_is'],
-  ['as is process description', 'keystrokes_as_is'],
-  ['as-is', 'keystrokes_as_is'],
-  ['as is', 'keystrokes_as_is'],
-  ['current state', 'keystrokes_as_is'],
-  ['manual process', 'keystrokes_as_is'],
-  ['exception', 'known_business_exceptions'],
-  ['error', 'known_technical_exceptions'],
-  ['uat', 'uat_scope'],
-  ['test', 'uat_scope'],
-  ['report', 'reporting_requirements'],
-];
+    let score = 0;
+    if (/\bkeystrokes?\b/.test(haystack)) score += 6;
+    if (/\bstep(?:s|-by-step)?\b/.test(haystack)) score += 3;
+    if (/snapshot|screenshot/.test(haystack)) score += 5;
+    if (/as-is process description|as is process description/.test(haystack)) score += 2;
+    if (block.kind === 'dynamic_table') score += 1;
 
-const DEFAULT_IMAGE_SECTION = 'keystrokes_as_is';
-const VALID_ADD_KEYS = new Set(ADD_SECTIONS.map((s) => s.key));
-// Pure-tabular sections the docx exporter refuses to embed images into.
-// Routing falls through for these — never target them.
-const IMAGE_BLOCKED_SECTIONS = new Set([
-  'process_overview_business_case',
-  'document_version_history',
-  'key_roles_contacts',
-  'signoff',
-  'objectives',
-  'prerequisites',
-  'abbreviations',
-  'functional_requirements',
-  'non_functional_requirements',
-  'solution_io_integration',
-  'out_of_scope',
-  'risk_mitigation',
-  'continuous_improvement',
-  'uat_success_matrix',
-  'ixp_taxonomy',
-]);
-
-function pickSectionForImage(caption: string): string {
-  const text = (caption || '').toLowerCase();
-  for (const [needle, target] of IMAGE_SECTION_RULES) {
-    if (text.includes(needle)) {
-      return IMAGE_BLOCKED_SECTIONS.has(target) ? DEFAULT_IMAGE_SECTION : target;
-    }
+    if (score > (best?.score ?? 0)) best = { handle, score };
   }
-  return DEFAULT_IMAGE_SECTION;
+  return best && best.score >= 5 ? best.handle : undefined;
+}
+
+function sanitizeGeneratedDiagramBlocks(
+  content: Record<string, string>,
+  blocks: DynamicBlockHandle[],
+): void {
+  for (const { block } of blocks) {
+    if (block.kind !== 'dynamic_diagram') continue;
+    const body = content[block.outputKey];
+    if (!body) continue;
+    content[block.outputKey] = sanitizeMermaidMarkdown(body);
+  }
 }
 
 /**
- * Append each uncited image to the most relevant section as `![alt](url)`.
- * Returns the number of images actually attached. Images the LLM already
- * referenced (substring URL match) are skipped so we never double-embed.
+ * Enforce screenshot placement in the Keystroke Steps block only. This keeps
+ * custom templates with generic output keys (block_12, block_13, ...) from
+ * falling back to legacy ADD section names.
  */
-function attachImagesToSections(
+function attachImagesToKeystrokesOnly(
   content: Record<string, string>,
   images: ImageRef[],
+  keystrokeKey: string | undefined,
 ): number {
-  const alreadyCited = new Set<string>();
-  for (const key of VALID_ADD_KEYS) {
-    const body = content[key] ?? '';
-    for (const img of images) {
-      if (body.includes(img.url)) alreadyCited.add(img.url);
-    }
+  for (const key of Object.keys(content)) {
+    if (key === keystrokeKey) continue;
+    content[key] = stripImageReferences(content[key] ?? '');
   }
 
-  const buckets: Record<string, ImageRef[]> = {};
-  let injected = 0;
+  if (!keystrokeKey || !(keystrokeKey in content)) return 0;
+
+  let body = content[keystrokeKey] ?? '';
+  body = injectSnapshotsIntoKeystrokes(body, images);
+
+  const alreadyCited = new Set<string>(
+    images.filter((img) => body.includes(img.url)).map((img) => img.url),
+  );
+  const parts: string[] = body.replace(/\s+$/, '') ? [body.replace(/\s+$/, '')] : [];
   for (const img of images) {
     if (alreadyCited.has(img.url)) continue;
-    let target = pickSectionForImage(img.caption);
-    if (!VALID_ADD_KEYS.has(target) || IMAGE_BLOCKED_SECTIONS.has(target)) {
-      target = DEFAULT_IMAGE_SECTION;
-    }
-    (buckets[target] ??= []).push(img);
-    injected++;
+    const alt = img.caption.replace(/\n/g, ' ').trim().slice(0, 120) || 'Screenshot';
+    const safeAlt = alt.replace(/\]/g, '');
+    parts.push(`\n![${safeAlt}](${img.url})`);
+    alreadyCited.add(img.url);
   }
 
-  for (const [target, items] of Object.entries(buckets)) {
-    const existing = (content[target] ?? '').replace(/\s+$/, '');
-    const parts: string[] = existing ? [existing] : [];
-    for (const img of items) {
-      const alt = img.caption.replace(/\n/g, ' ').trim().slice(0, 120) || 'Screenshot';
-      const safeAlt = alt.replace(/\]/g, '');
-      parts.push(`\n![${safeAlt}](${img.url})`);
-    }
-    content[target] = parts.join('\n').replace(/^\n+/, '');
-  }
+  content[keystrokeKey] = parts.join('\n').replace(/^\n+/, '');
+  return alreadyCited.size;
+}
 
-  return injected;
+function stripImageReferences(markdown: string): string {
+  return markdown
+    .replace(/!\[[^\]]*]\(image:\/\/[^)\s]+(?:\s+"[^"]*")?\)/g, '')
+    .replace(/image:\/\/[^\s|)<>"']+/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 // Keys the LLM is allowed to return as empty string ("") to signal "this
@@ -496,16 +497,31 @@ function attachImagesToSections(
 // backend's DROP_WHEN_EMPTY set.
 const DROP_WHEN_EMPTY: ReadonlySet<string> = new Set(['ixp_taxonomy']);
 
-function stitchSectionsMarkdown(sections: Record<string, string>): string {
+/**
+ * Build the stitched markdown using the ACTIVE template's definition so
+ * custom templates produce real content.md (not the empty doc the legacy
+ * `stitchSectionsMarkdown` emitted when none of its hardcoded ADD keys
+ * matched). Each dynamic block becomes one section in the markdown.
+ */
+function stitchSectionsMarkdownDynamic(
+  sections: Record<string, string>,
+  definition: import('../templates/types').TemplateDefinition,
+): string {
   const parts: string[] = [];
-  for (const { key, label } of ADD_SECTIONS) {
-    const body = (sections[key] ?? '').trim();
-    if (!body && DROP_WHEN_EMPTY.has(key)) continue;
-    parts.push(`<!-- section:${key} -->`);
-    parts.push(`# ${label}`);
-    parts.push('');
-    parts.push(body.length > 0 ? body : '_Not yet drafted._');
-    parts.push('');
+  for (const section of definition.sections) {
+    if (section.removed) continue;
+    for (const block of section.blocks) {
+      if (block.kind === 'static') continue;
+      if (block.removed) continue;
+      const key = block.outputKey;
+      const body = (sections[key] ?? '').trim();
+      if (!body && DROP_WHEN_EMPTY.has(key)) continue;
+      parts.push(`<!-- section:${key} -->`);
+      parts.push(`# ${section.heading.text}`);
+      parts.push('');
+      parts.push(body.length > 0 ? body : '_Not yet drafted._');
+      parts.push('');
+    }
   }
   return parts.join('\n').trimEnd() + '\n';
 }

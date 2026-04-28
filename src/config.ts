@@ -39,6 +39,7 @@ const env = {
   entityArtifactId: import.meta.env.VITE_UIPATH_ENTITY_ARTIFACT_ID,
   entityApprovalId: import.meta.env.VITE_UIPATH_ENTITY_APPROVAL_ID,
   entityLlmRunId: import.meta.env.VITE_UIPATH_ENTITY_LLMRUN_ID,
+  entityTemplateId: import.meta.env.VITE_UIPATH_ENTITY_TEMPLATE_ID,
   llmGatewayPath: import.meta.env.VITE_UIPATH_LLM_GATEWAY_PATH,
   llmModel: import.meta.env.VITE_UIPATH_LLM_MODEL,
   llmMaxOutputTokens: import.meta.env.VITE_UIPATH_LLM_MAX_OUTPUT_TOKENS,
@@ -103,6 +104,7 @@ export function loadConfig(): UiPathRuntimeConfig {
       artifact: requireStr('VITE_UIPATH_ENTITY_ARTIFACT_ID', env.entityArtifactId),
       approval: requireStr('VITE_UIPATH_ENTITY_APPROVAL_ID', env.entityApprovalId),
       llmRun: requireStr('VITE_UIPATH_ENTITY_LLMRUN_ID', env.entityLlmRunId),
+      template: requireStr('VITE_UIPATH_ENTITY_TEMPLATE_ID', env.entityTemplateId),
     },
     llm: {
       gatewayPath:

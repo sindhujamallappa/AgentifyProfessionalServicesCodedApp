@@ -10,6 +10,7 @@ export interface EntityIds {
   artifact: string;
   approval: string;
   llmRun: string;
+  template: string;
 }
 
 export interface ProjectRecord {
@@ -62,6 +63,29 @@ export interface LLMRunRecord {
   latencyMs: number;
   status: 'success' | 'error';
   errorMessage?: string;
+}
+
+/**
+ * Custom template uploaded by COE. One row per uploaded template; only one
+ * per `kind` may have isActive=true at a time (enforced at write-time, not
+ * at the schema level — Data Fabric has no partial-uniqueness constraint).
+ */
+export interface TemplateRecord {
+  Id: string;
+  name: string;
+  kind: 'add' | 'asdd' | 'test_cases';
+  /** Soft-delete flag — mirrors Project.status. */
+  status: 'active' | 'archived';
+  /** True for the one template currently bound to its kind app-wide. */
+  isActive: boolean;
+  /** Bucket path of the original .docx / .xlsx binary. */
+  bucketTemplatePath: string;
+  /** Bucket path of the JSON TemplateDefinition (sibling of the binary). */
+  bucketDefinitionPath: string;
+  /** Telemetry tag — written to LLMRun.promptVersion. */
+  promptVersion: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 let entitiesPromise: Promise<Entities> | null = null;
@@ -216,6 +240,41 @@ export function makeEntityRepo(ids: EntityIds) {
       forStage: (stageId: string) =>
         queryBy<LLMRunRecord>(ids.llmRun, [eq('stageId', stageId)]),
       deleteMany: (rowIds: string[]) => deleteByIds(ids.llmRun, rowIds),
+    },
+    templates: {
+      insert: (row: Omit<TemplateRecord, 'Id'>) =>
+        insertOne<TemplateRecord>(ids.template, row),
+      update: (patch: Partial<TemplateRecord> & { Id: string }) =>
+        updateOne(ids.template, patch),
+      byId: async (id: string): Promise<TemplateRecord | undefined> => {
+        const rows = await queryBy<TemplateRecord>(ids.template, [eq('Id', id)]);
+        return rows[0];
+      },
+      /** All non-archived templates — list view for the Templates page. */
+      listAvailable: () =>
+        queryBy<TemplateRecord>(ids.template, [eq('status', 'active')]),
+      /** All non-archived templates of one kind — per-tab list view. */
+      listAvailableByKind: (kind: TemplateRecord['kind']) =>
+        queryBy<TemplateRecord>(ids.template, [
+          eq('status', 'active'),
+          eq('kind', kind),
+        ]),
+      /** Currently bound template for one kind. Should be exactly 0 or 1 row;
+       *  if more than one matches, callers pick the most-recently updated. */
+      activeForKind: async (kind: TemplateRecord['kind']) => {
+        const rows = await queryBy<TemplateRecord>(ids.template, [
+          eq('status', 'active'),
+          eq('kind', kind),
+          eq('isActive', 'true'),
+        ]);
+        if (rows.length <= 1) return rows[0];
+        // Defensive: shouldn't happen if callers go through setActive(),
+        // but if it does, return the freshest and let setActive() sort it.
+        return rows.sort((a, b) =>
+          (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
+        )[0];
+      },
+      delete: (id: string) => deleteByIds(ids.template, [id]),
     },
   };
 }

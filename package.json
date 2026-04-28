@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit",
     "provision:entities": "node scripts/provisionEntities.mjs",
     "provision:fields": "node scripts/addEntityFields.mjs",
+    "seed:templates": "node scripts/seedTemplates.mjs",
+    "diagnose:binding": "node scripts/diagnoseTemplateBinding.mjs",
     "probe:entities": "node scripts/probeEntities.mjs",
     "probe:bucket": "node scripts/probeBucket.mjs",
     "probe:llm": "node scripts/probeLLM.mjs",

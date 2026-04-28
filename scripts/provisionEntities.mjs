@@ -27,6 +27,7 @@ const INT = EntityFieldDataType.INTEGER;
 const BIGINT = EntityFieldDataType.BIG_INTEGER;
 const DT = EntityFieldDataType.DATETIME_WITH_TZ;
 const MLT = EntityFieldDataType.MULTILINE_TEXT;
+const BOOL = EntityFieldDataType.BOOLEAN;
 
 /**
  * Entity schemas. Names use an Agentify prefix to avoid collisions with any
@@ -104,6 +105,27 @@ const SCHEMAS = [
       { fieldName: 'latencyMs', type: INT, isRequired: true, defaultValue: '0' },
       { fieldName: 'status', type: STR, isRequired: true, defaultValue: 'success' },
       { fieldName: 'errorMessage', type: MLT },
+    ],
+  },
+  {
+    envKey: 'VITE_UIPATH_ENTITY_TEMPLATE_ID',
+    name: 'AgentifyTemplate',
+    displayName: 'Agentify Template',
+    description:
+      'Custom Word/Excel template uploaded by COE admins. One row per uploaded ' +
+      'template; only one per kind (add | asdd | test_cases) may have isActive=true ' +
+      'at a time. Definition JSON + binary live in the project bucket; this row ' +
+      'holds metadata + the bucket pointers.',
+    fields: [
+      { fieldName: 'name', type: STR, isRequired: true },
+      { fieldName: 'kind', type: STR, isRequired: true },
+      { fieldName: 'status', type: STR, isRequired: true, defaultValue: 'active' },
+      { fieldName: 'isActive', type: BOOL, isRequired: true, defaultValue: 'false' },
+      { fieldName: 'bucketTemplatePath', type: STR, isRequired: true },
+      { fieldName: 'bucketDefinitionPath', type: STR, isRequired: true },
+      { fieldName: 'promptVersion', type: STR, isRequired: true },
+      { fieldName: 'createdAt', type: DT, isRequired: true },
+      { fieldName: 'updatedAt', type: DT, isRequired: true },
     ],
   },
 ];

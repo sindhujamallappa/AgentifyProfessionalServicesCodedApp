@@ -16,9 +16,17 @@ import { JobImage } from "./JobImage";
 // theme + Streamdown preview setup with MarkdownUnifiedEditor so edit
 // behaviour feels identical in both modes.
 
-const CodeMirror: any = lazy(() => import("@uiw/react-codemirror"));
+const loadCodeMirror = () => import("@uiw/react-codemirror");
+const CodeMirror: any = lazy(loadCodeMirror);
 
-const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
+const loadStreamdown = () =>
+  import("streamdown").then((m) => ({ default: m.Streamdown as any }));
+const Streamdown: any = lazy(loadStreamdown);
+
+export function preloadSectionEditorAssets() {
+  void loadCodeMirror();
+  void loadStreamdown();
+}
 
 // Pass `image://` URLs through unchanged so the JobImage component
 // override does its own per-image resolution. Without our urlTransform,
@@ -140,22 +148,24 @@ export function SectionEditor({ value, onChange, height = 360 }: Props) {
       style={{ height }}
     >
       <div className="w-1/2 min-w-0">
-        <CodeMirror
-          value={value}
-          height={`${height}px`}
-          theme={isDark ? oneDark : "light"}
-          extensions={extensions}
-          basicSetup={{
-            lineNumbers: false,
-            foldGutter: true,
-            highlightActiveLine: true,
-            autocompletion: false,
-            searchKeymap: true,
-          }}
-          onChange={onChange}
-          onCreateEditor={handleCreateEditor}
-          className="md-unified-cm text-sm"
-        />
+        <Suspense fallback={<div className="h-full bg-uipath-cloud/40" />}>
+          <CodeMirror
+            value={value}
+            height={`${height}px`}
+            theme={isDark ? oneDark : "light"}
+            extensions={extensions}
+            basicSetup={{
+              lineNumbers: false,
+              foldGutter: true,
+              highlightActiveLine: true,
+              autocompletion: false,
+              searchKeymap: true,
+            }}
+            onChange={onChange}
+            onCreateEditor={handleCreateEditor}
+            className="md-unified-cm text-sm"
+          />
+        </Suspense>
       </div>
       <div className="w-px bg-uipath-line shrink-0" aria-hidden />
       <div
@@ -163,17 +173,19 @@ export function SectionEditor({ value, onChange, height = 360 }: Props) {
         onScroll={syncFromPreview}
         className="w-1/2 min-w-0 overflow-y-auto bg-surface px-6 py-4 prose prose-sm dark:prose-invert max-w-none streamdown-live"
       >
-        <Streamdown
-          parseIncompleteMarkdown
-          urlTransform={previewUrlTransform}
-          components={{
-            img: JobImage as any,
-            pre: MermaidPre as any,
-            code: MermaidCode as any,
-          }}
-        >
-          {rewriteImageUrlsForRender(resolvedPreview)}
-        </Streamdown>
+        <Suspense fallback={<div className="h-full rounded bg-uipath-cloud/40" />}>
+          <Streamdown
+            parseIncompleteMarkdown
+            urlTransform={previewUrlTransform}
+            components={{
+              img: JobImage as any,
+              pre: MermaidPre as any,
+              code: MermaidCode as any,
+            }}
+          >
+            {rewriteImageUrlsForRender(resolvedPreview)}
+          </Streamdown>
+        </Suspense>
       </div>
     </div>
   );

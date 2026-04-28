@@ -11,6 +11,7 @@ import type { LlmCompletionResult } from '../uipath/llmGateway';
 import { stageContentJsonPath, stageContentMdPath, uploadText } from '../uipath/buckets';
 import { getEntityRepo } from '../uipath/entities';
 import { safeParseJson } from '../uipath/jsonParsing';
+import { sanitizeMermaidMarkdown } from '../shared/mermaid';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
 export const asddStageDefinition: StageDefinition = {
@@ -115,6 +116,11 @@ export const asddStageDefinition: StageDefinition = {
     const sections: Record<string, string> = {};
     for (const key of ASDD_SECTION_KEYS) {
       sections[key] = merged[key] ?? '';
+    }
+    if (sections.high_level_flow_diagram) {
+      sections.high_level_flow_diagram = sanitizeMermaidMarkdown(
+        sections.high_level_flow_diagram,
+      );
     }
 
     const filledKeys = Object.values(sections).filter((v) => v.trim().length > 0).length;

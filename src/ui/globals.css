@@ -57,6 +57,92 @@ body {
   @apply w-full rounded-md border border-uipath-line bg-white px-3 py-1.5 text-sm text-uipath-ink placeholder:text-uipath-muted focus:border-uipath-orange focus:outline-none focus:ring-1 focus:ring-uipath-orange disabled:opacity-60 disabled:cursor-not-allowed read-only:bg-uipath-cloud/30;
 }
 
+/* Document editor section index: keep the panel mounted so hiding it can
+   feel like the workspace opening up instead of snapping between layouts. */
+.document-editor-layout {
+  display: grid;
+  row-gap: 1rem;
+}
+
+.document-editor-index {
+  min-width: 0;
+  max-height: 60rem;
+  overflow: hidden;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    max-height 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease,
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+  will-change: max-height, opacity, transform;
+}
+
+.document-editor-index--hidden {
+  max-height: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-0.375rem);
+  visibility: hidden;
+  transition:
+    max-height 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease,
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 260ms;
+}
+
+.document-editor-index-inner {
+  width: 100%;
+}
+
+.document-section-editor-shell {
+  animation: document-section-editor-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top center;
+}
+
+@keyframes document-section-editor-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.375rem) scale(0.995);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (min-width: 1280px) {
+  .document-editor-layout {
+    column-gap: 1rem;
+    grid-template-columns: 240px minmax(0, 1fr);
+    transition:
+      grid-template-columns 340ms cubic-bezier(0.22, 1, 0.36, 1),
+      column-gap 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .document-editor-layout--without-index {
+    column-gap: 0;
+    grid-template-columns: 0 minmax(0, 1fr);
+  }
+
+  .document-editor-index {
+    align-self: start;
+    max-height: none;
+    position: sticky;
+    top: 6rem;
+    transform: translateX(0);
+  }
+
+  .document-editor-index--hidden {
+    max-height: none;
+    transform: translateX(-0.75rem);
+  }
+
+  .document-editor-index-inner {
+    width: 240px;
+  }
+}
+
 html.dark .input {
   background-color: rgb(var(--surface));
   color: rgb(var(--body));
@@ -244,8 +330,12 @@ html.dark blockquote:has(> p > .gap-callout) {
   .animate-count-bump,
   .animate-cta-glow,
   .animate-flow-right,
-  .animate-node-enter {
+  .animate-node-enter,
+  .document-editor-layout,
+  .document-editor-index,
+  .document-section-editor-shell {
     animation: none !important;
+    transition: none !important;
   }
 }
 

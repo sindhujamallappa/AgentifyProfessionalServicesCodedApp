@@ -4,7 +4,7 @@ import { UploadForm } from "@/components/UploadForm";
 import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { LiveStatsStrip } from "@/components/LiveStatsStrip";
 import { RecentJobsStrip } from "@/components/RecentJobsStrip";
-import { listJobs, type Job } from "@/lib/api";
+import { listJobs, loadActiveTemplate, type Job } from "@/lib/api";
 
 export default function HomePage() {
   const firstAvailableIdx = LIFECYCLE_STAGES.findIndex((s) => s.available);
@@ -25,6 +25,32 @@ export default function HomePage() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadRef = useRef<((opts: { force: boolean }) => void) | null>(null);
+  // null = still loading the check, true = at least the ADD template is
+  // active and we can let users start a job, false = no active ADD template
+  // and the upload form should be replaced with a "contact admin" notice.
+  // We intentionally only gate on ADD for now — ASDD/Test Cases stages will
+  // join the gate when their runtime paths migrate to the template system.
+  const [templatesReady, setTemplatesReady] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadActiveTemplate('add')
+      .then((active) => {
+        if (cancelled) return;
+        setTemplatesReady(active !== null);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn('[home] active template check failed', err);
+        // Transient SDK / network errors shouldn't block the new-job form;
+        // if it really is misconfigured, the stage runner will throw a
+        // clear error at run time.
+        setTemplatesReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const POLL_MS = 10_000;
@@ -236,7 +262,11 @@ export default function HomePage() {
                     .docx · .doc · .pdf · .mp4 · .txt
                   </span>
                 </div>
-                <UploadForm />
+                {templatesReady === false ? (
+                  <TemplatesNotConfiguredNotice />
+                ) : (
+                  <UploadForm />
+                )}
               </div>
             </div>
           </section>
@@ -321,6 +351,44 @@ export default function HomePage() {
           <RecentJobsStrip jobs={jobs} />
         </section>
       </div>
+    </div>
+  );
+}
+
+// ---------- Empty-state: no active template configured --------------------
+
+function TemplatesNotConfiguredNotice() {
+  return (
+    <div className="flex flex-col items-center justify-center py-8 text-center">
+      <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-uipath-orange/10">
+        <svg
+          aria-hidden
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          className="text-uipath-orange"
+        >
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+          <line x1="12" y1="9" x2="12" y2="13" />
+          <line x1="12" y1="17" x2="12.01" y2="17" />
+        </svg>
+      </div>
+      <h3 className="text-base font-semibold text-uipath-ink">
+        Templates not configured
+      </h3>
+      <p className="mt-2 max-w-sm text-sm text-uipath-slate">
+        No active company template is configured for ADD. Please reach out to
+        your administrator to set up the company-wide template before starting
+        a new job.
+      </p>
+      <p className="mt-3 text-[11px] uppercase tracking-wider text-uipath-muted">
+        Admins · Templates → ADD → Set as active
+      </p>
     </div>
   );
 }

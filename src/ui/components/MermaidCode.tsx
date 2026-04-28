@@ -1,95 +1,25 @@
 
 import { Children, isValidElement, useEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
+import {
+  MERMAID_DARK,
+  MERMAID_LIGHT,
+  looksLikeCompleteMermaidDiagram,
+  sanitizeMermaid,
+} from "../../shared/mermaid";
 
 /* -----------------------------------------------------------------------
    Lazy-load mermaid (~500 KB). Initialised once with "base" theme so
    every variable we provide is authoritative — no built-in overrides.
    ----------------------------------------------------------------------- */
 
-const MERMAID_LIGHT = {
-  primaryColor: "#FFE7DE",
-  primaryTextColor: "#11213D",
-  primaryBorderColor: "#FA4616",
-  secondaryColor: "#F0F9FC",
-  secondaryTextColor: "#11213D",
-  secondaryBorderColor: "#D5E3E8",
-  tertiaryColor: "#E8F4F8",
-  tertiaryTextColor: "#3C4858",
-  tertiaryBorderColor: "#D5E3E8",
-  lineColor: "#3C4858",
-  textColor: "#11213D",
-  mainBkg: "#FFE7DE",
-  nodeBorder: "#FA4616",
-  nodeTextColor: "#11213D",
-  edgeLabelBackground: "#FFFFFF",
-  defaultLinkColor: "#3C4858",
-  clusterBkg: "#F0F9FC",
-  clusterBorder: "#D5E3E8",
-  titleColor: "#11213D",
-  actorBkg: "#FFE7DE",
-  actorBorder: "#FA4616",
-  actorTextColor: "#11213D",
-  actorLineColor: "#3C4858",
-  signalColor: "#3C4858",
-  signalTextColor: "#11213D",
-  noteBkgColor: "#F0F9FC",
-  noteBorderColor: "#D5E3E8",
-  noteTextColor: "#11213D",
-  activationBkgColor: "#FFE7DE",
-  activationBorderColor: "#FA4616",
-  background: "#FFFFFF",
-  fontFamily: "system-ui, sans-serif",
-  fontSize: "14px",
-};
-
-const MERMAID_DARK = {
-  primaryColor: "#4A1A0A",
-  primaryTextColor: "#F0F4F5",
-  primaryBorderColor: "#FA4616",
-  secondaryColor: "#1D2D34",
-  secondaryTextColor: "#C8D8DF",
-  secondaryBorderColor: "#425259",
-  tertiaryColor: "#253840",
-  tertiaryTextColor: "#A8B5B9",
-  tertiaryBorderColor: "#425259",
-  lineColor: "#7A9098",
-  textColor: "#F0F4F5",
-  mainBkg: "#4A1A0A",
-  nodeBorder: "#FA4616",
-  nodeTextColor: "#F0F4F5",
-  edgeLabelBackground: "#253840",
-  defaultLinkColor: "#7A9098",
-  clusterBkg: "#1D2D34",
-  clusterBorder: "#425259",
-  titleColor: "#F0F4F5",
-  actorBkg: "#4A1A0A",
-  actorBorder: "#FA4616",
-  actorTextColor: "#F0F4F5",
-  actorLineColor: "#7A9098",
-  signalColor: "#7A9098",
-  signalTextColor: "#F0F4F5",
-  noteBkgColor: "#1D2D34",
-  noteBorderColor: "#425259",
-  noteTextColor: "#C8D8DF",
-  activationBkgColor: "#4A1A0A",
-  activationBorderColor: "#FA4616",
-  background: "#172125",
-  fontFamily: "system-ui, sans-serif",
-  fontSize: "14px",
-};
-
 let mermaidLib: Awaited<typeof import("mermaid")> | null = null;
 let mermaidLoadPromise: Promise<void> | null = null;
-let mermaidAppliedTheme: "light" | "dark" = "light";
 
 function applyMermaidTheme(
   mod: Awaited<typeof import("mermaid")>,
   dark: boolean,
 ) {
-  const want = dark ? "dark" : "light";
-  if (mermaidAppliedTheme === want && mermaidLib) return;
-  mermaidAppliedTheme = want;
   mod.default.initialize({
     startOnLoad: false,
     theme: "base",
@@ -109,76 +39,6 @@ function loadMermaid(dark: boolean): Promise<void> {
     applyMermaidTheme(mermaidLib, dark);
   }
   return mermaidLoadPromise;
-}
-
-/* -----------------------------------------------------------------------
-   Sanitise LLM-generated mermaid source.
-   ----------------------------------------------------------------------- */
-
-function sanitizeMermaid(raw: string): string {
-  let s = raw
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2018\u2019]/g, "'")
-    .replace(/\u2013|\u2014/g, "-")
-    .replace(/<br\s*\/>/gi, "<br>")
-    .trim();
-
-  if (s.startsWith("```")) {
-    s = s.replace(/^```[a-zA-Z]*\n?/, "").replace(/```$/, "").trim();
-  }
-
-  // Pre-pass: strip commas inside any bracketed / parenthesised / braced
-  // node label and inside pipe-wrapped edge labels. Commas inside
-  // `A[label, with comma]` or `-->|foo, bar|` break mermaid's flowchart
-  // parser, and simply quoting doesn't always rescue them (older
-  // mermaid versions + certain label shapes still error). Mirrors the
-  // backend `_MERMAID_RISKY` scrub so the web preview and the exported
-  // docx PNG render identically.
-  const scrubCommas = (inner: string) => inner.replace(/,/g, " ");
-  s = s.replace(/(\[)([^\]\n]*)(\])/g, (_m, o, c, cl) => `${o}${scrubCommas(c)}${cl}`);
-  s = s.replace(/(\()([^)\n]*)(\))/g, (_m, o, c, cl) => `${o}${scrubCommas(c)}${cl}`);
-  s = s.replace(/(\{)([^}\n]*)(\})/g, (_m, o, c, cl) => `${o}${scrubCommas(c)}${cl}`);
-
-  const needsQuoting = /[():,/?&%#]/;
-  const shapeRe =
-    /(\s|^)([A-Za-z_][\w-]*)\s*(\[\[|\[\(|\(\(|\(\[|\{\{|\{|\[|\(|>)([^\]\)\}>\n"]+?)(\]\]|\)\]|\)\)|\]\)|\}\}|\}|\]|\)|\])/g;
-  s = s.replace(shapeRe, (_m, pre, id, open, label, close) => {
-    const trimmed = label.trim().replace(/\//g, "-");
-    if (trimmed.startsWith('"') || !needsQuoting.test(trimmed)) {
-      return `${pre}${id}${open}${trimmed}${close}`;
-    }
-    return `${pre}${id}${open}"${trimmed}"${close}`;
-  });
-
-  // Replace "/" and "," in edge labels (|label| syntax) to prevent
-  // rendering errors. Commas in edge labels also trip mermaid's parser.
-  s = s.replace(
-    /\|([^|]+)\|/g,
-    (_m, lbl: string) => `|${lbl.replace(/\//g, "-").replace(/,/g, " ")}|`,
-  );
-
-  s = s.replace(
-    /([A-Za-z_][\w-]*)\{(?!\{)([^}]+)\}(?!\})/g,
-    "$1{{$2}}",
-  );
-
-  s = s.replace(/\r\n?/g, "\n");
-  return s;
-}
-
-/* -----------------------------------------------------------------------
-   Helpers
-   ----------------------------------------------------------------------- */
-
-function looksLikeCompleteDiagram(code: string): boolean {
-  const trimmed = code.trim();
-  if (trimmed.length < 20) return false;
-  const hasHeader =
-    /^(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram|erDiagram|journey|gantt|pie|mindmap|timeline|quadrantChart)/m.test(
-      trimmed,
-    );
-  if (!hasHeader) return false;
-  return /-->|---|==>|-.->|:::|->/.test(trimmed);
 }
 
 let _mermaidIdCounter = 0;
@@ -227,7 +87,7 @@ function MermaidBlock({ source }: { source: string }) {
 
   // Render mermaid to SVG string (runs in the parent page, not in the iframe).
   useEffect(() => {
-    if (!looksLikeCompleteDiagram(code)) return;
+    if (!looksLikeCompleteMermaidDiagram(code)) return;
 
     let cancelled = false;
     const renderId = `mermaid-${++_mermaidIdCounter}-${Date.now()}`;
@@ -277,7 +137,7 @@ function MermaidBlock({ source }: { source: string }) {
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
-  const streaming = !rendered && !looksLikeCompleteDiagram(code);
+  const streaming = !rendered && !looksLikeCompleteMermaidDiagram(code);
 
   if (streaming) {
     return (

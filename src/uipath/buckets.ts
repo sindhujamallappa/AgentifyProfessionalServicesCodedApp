@@ -58,6 +58,21 @@ export function codeGenBundlePath(projectId: string, filename: string): string {
   return `projects/${projectId}/stages/code_gen/bundle/${filename}`;
 }
 
+/**
+ * Bucket path for COE-uploaded templates. The folder layout is:
+ *   /templates/{templateId}/template.docx     ← original Word/Excel binary
+ *   /templates/{templateId}/definition.json   ← TemplateDefinition JSON
+ *
+ * Both files share the same templateId so downloads + invalidation key on
+ * the same identifier as the entity row's Id. Leading slash matches the
+ * imageBucketPath convention — the SDK's listing/getReadUri requires it.
+ */
+export function templatePath(templateId: string, filename: string): string {
+  assertSafeSegment(templateId, 'templateId');
+  assertSafeSegment(filename, 'filename');
+  return `/templates/${templateId}/${filename}`;
+}
+
 export async function uploadArtifact(
   ctx: BucketContext,
   path: string,

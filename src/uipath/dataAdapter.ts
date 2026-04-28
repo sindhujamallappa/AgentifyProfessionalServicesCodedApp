@@ -18,6 +18,7 @@ import {
   type BucketContext,
   codeGenBundlePath,
   defaultBucketContext,
+  deleteBucketFile,
   deleteProjectFiles,
   downloadArtifact,
   downloadText,
@@ -37,7 +38,11 @@ import {
   type LLMRunRecord,
   type ProjectRecord,
   type StageRecord,
+  type TemplateRecord,
 } from './entities';
+import type { TemplateDefinition, TemplateKind } from '../templates/types';
+import type { ParsedDocxSection } from '../templates/parseDocxBlocks';
+import { parseDocxBlocks } from '../templates/parseDocxBlocks';
 import { STAGE_ORDER, type StageKind } from '../stages/types';
 
 // ─── API types (mirror lib/api.ts in the reference) ────────────────────────
@@ -424,8 +429,13 @@ const stageCache = new Map<string, StageCacheEntry>();
 const stageInFlight = new Map<string, Promise<StageDetail>>();
 
 export function invalidateStageCache(id?: string): void {
-  if (id !== undefined) stageCache.delete(id);
-  else stageCache.clear();
+  if (id !== undefined) {
+    stageCache.delete(id);
+    stageInFlight.delete(id);
+  } else {
+    stageCache.clear();
+    stageInFlight.clear();
+  }
 }
 
 async function fetchStageFresh(id: string): Promise<StageDetail> {
@@ -723,28 +733,29 @@ export async function restartStage(id: string): Promise<void> {
   const repo = getEntityRepo();
   const startedAt = nowIso();
 
-  // Kick off both the DB clear and the LLM run in the background so the
-  // click returns immediately. The polling subscription in the UI picks up
-  // the status transition and eventual content arrival, so we don't need
-  // to return a StageDetail here.
+  const stage = await repo.stages.byId(id);
+  if (!stage) throw new Error(`Stage ${id} not found`);
+
+  // Commit the visible state change before returning. Reject/retry should
+  // move the page off the old review draft immediately; the expensive LLM
+  // run still continues in the background after this point.
+  await repo.stages.update({
+    Id: id,
+    status: 'running',
+    startedAt,
+    outputBucketPath: '',
+    ...({
+      errorDesc: '',
+      contentMd: '',
+      approvedAt: null,
+    } as Partial<StageRecord>),
+  });
+  invalidateJobsCache();
+  invalidateStageCache(id);
+  invalidateJobCache(stage.projectId);
+
   void (async () => {
     try {
-      await repo.stages.update({
-        Id: id,
-        status: 'running',
-        startedAt,
-        outputBucketPath: '',
-        ...({
-          errorDesc: '',
-          contentMd: '',
-          approvedAt: null,
-        } as Partial<StageRecord>),
-      });
-      invalidateJobsCache();
-      invalidateStageCache(id);
-      // We don't have the parent project ID without an extra fetch, so
-      // clear all per-job caches; the next poll/visit re-warms cheaply.
-      invalidateJobCache();
       const { runStage } = await import('../stages/engine');
       await runStage(id);
     } catch (err) {
@@ -1260,6 +1271,398 @@ function inputTypeToArtifactKind(t: InputType): ArtifactRecord['kind'] {
   if (t === 'video') return 'video';
   if (t === 'transcript') return 'transcript';
   return 'meeting_url';
+}
+
+// ─── templates ─────────────────────────────────────────────────────────────
+
+export interface ActiveTemplate {
+  record: TemplateRecord;
+  definition: TemplateDefinition;
+}
+
+export interface TemplateUploadInput {
+  name: string;
+  kind: TemplateKind;
+  /** Raw binary bytes (from a File / Blob the user uploaded). */
+  binary: Blob;
+  /** TemplateDefinition to persist alongside the binary. */
+  definition: TemplateDefinition;
+  /** True to mark this row active immediately (and demote any existing
+   *  active for the same kind). */
+  setActive?: boolean;
+}
+
+const TEMPLATE_BINARY_NAMES: Record<TemplateKind, string> = {
+  add: 'template.docx',
+  asdd: 'template.docx',
+  test_cases: 'template.xlsx',
+};
+
+/**
+ * List all non-archived templates of a kind. Active row (if any) is
+ * always returned alongside available ones — UI surfaces it via the
+ * `isActive` flag on each row.
+ */
+export async function listTemplatesByKind(
+  kind: TemplateKind,
+): Promise<TemplateRecord[]> {
+  const repo = getEntityRepo();
+  const rows = await repo.templates.listAvailableByKind(kind);
+  return rows.sort((a, b) =>
+    (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
+  );
+}
+
+/**
+ * Mark a template active for its kind. Demotes any other active template of
+ * the same kind in the process. Cannot activate an archived row — caller
+ * must unarchive first (UI hides the action; this is a defensive guard).
+ */
+export async function setActiveTemplate(templateId: string): Promise<void> {
+  const repo = getEntityRepo();
+  const target = await repo.templates.byId(templateId);
+  if (!target) throw new Error(`Template ${templateId} not found`);
+  if (target.status !== 'active') {
+    throw new Error(`Cannot activate archived template ${templateId} — restore first`);
+  }
+  if (target.isActive) {
+    invalidateTemplateCache(target.kind);
+    return;
+  }
+  // Demote any current active row(s) for this kind FIRST so we don't briefly
+  // have two active rows. Multiple shouldn't exist but the listAvailableByKind
+  // returns them all defensively.
+  const others = await repo.templates.listAvailableByKind(target.kind);
+  await Promise.all(
+    others
+      .filter((r) => r.isActive && r.Id !== target.Id)
+      .map((r) =>
+        repo.templates.update({ Id: r.Id, isActive: false, updatedAt: new Date().toISOString() }),
+      ),
+  );
+  await repo.templates.update({
+    Id: target.Id,
+    isActive: true,
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateTemplateCache(target.kind);
+}
+
+/**
+ * Demote a template — flips `isActive` to false without changing `status`.
+ * After this no template is bound for that kind, so the home-page guard
+ * blocks new job creation until an admin activates one again. Useful when
+ * you have a single template and want to take it offline (you couldn't
+ * archive or delete the active row otherwise — those actions refuse to
+ * touch active templates).
+ */
+export async function deactivateTemplate(templateId: string): Promise<void> {
+  const repo = getEntityRepo();
+  const target = await repo.templates.byId(templateId);
+  if (!target) throw new Error(`Template ${templateId} not found`);
+  if (!target.isActive) {
+    invalidateTemplateCache(target.kind);
+    return;
+  }
+  await repo.templates.update({
+    Id: target.Id,
+    isActive: false,
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateTemplateCache(target.kind);
+}
+
+/**
+ * Soft-delete: status → archived. Active templates are demoted at the same
+ * time (an archived row should never be the active one).
+ */
+export async function archiveTemplate(templateId: string): Promise<void> {
+  const repo = getEntityRepo();
+  const target = await repo.templates.byId(templateId);
+  if (!target) throw new Error(`Template ${templateId} not found`);
+  await repo.templates.update({
+    Id: target.Id,
+    status: 'archived',
+    isActive: false,
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateTemplateCache(target.kind);
+}
+
+/**
+ * Hard-delete a template. Removes the entity row AND both files from the
+ * bucket (`template.docx` / `template.xlsx` + `definition.json`). Refuses
+ * to delete the currently-active template — the caller must activate
+ * another row for that kind first, otherwise the next stage run will throw.
+ *
+ * Bucket-side cleanup is best-effort: we log per-file failures but still
+ * remove the entity row. The orphaned files (if any) take ~340KB each and
+ * are no longer referenced — they're harmless leakage that an admin can
+ * clean up manually via `probe:bucket` if needed.
+ */
+export async function deleteTemplateHard(templateId: string): Promise<void> {
+  const repo = getEntityRepo();
+  const target = await repo.templates.byId(templateId);
+  if (!target) throw new Error(`Template ${templateId} not found`);
+  if (target.isActive) {
+    throw new Error(
+      'Cannot delete the active template — set a different template active first.',
+    );
+  }
+  const ctx = defaultBucketContext();
+  await Promise.all([
+    deleteBucketFile(ctx, target.bucketTemplatePath).catch((err) => {
+      console.warn('[deleteTemplate] binary delete failed', err);
+    }),
+    deleteBucketFile(ctx, target.bucketDefinitionPath).catch((err) => {
+      console.warn('[deleteTemplate] definition delete failed', err);
+    }),
+  ]);
+  await repo.templates.delete(templateId);
+  invalidateTemplateCache(target.kind);
+}
+
+/**
+ * Restore an archived template. Does NOT auto-activate — the user must
+ * explicitly mark it active again.
+ */
+export async function restoreTemplate(templateId: string): Promise<void> {
+  const repo = getEntityRepo();
+  const target = await repo.templates.byId(templateId);
+  if (!target) throw new Error(`Template ${templateId} not found`);
+  await repo.templates.update({
+    Id: target.Id,
+    status: 'active',
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateTemplateCache(target.kind);
+}
+
+/**
+ * Upload a new template (binary + definition) and create a Template entity
+ * row. Returns the new templateId. The bucket layout is:
+ *   /templates/{Id}/template.{docx|xlsx}
+ *   /templates/{Id}/definition.json
+ *
+ * If `setActive` is true, the new row is marked active for its kind and
+ * any existing active is demoted.
+ */
+export async function uploadTemplate(
+  input: TemplateUploadInput,
+): Promise<string> {
+  const templateId = crypto.randomUUID();
+  const ctx = defaultBucketContext();
+  const binaryName = TEMPLATE_BINARY_NAMES[input.kind];
+  const binaryPath = `/templates/${templateId}/${binaryName}`;
+  const definitionPath = `/templates/${templateId}/definition.json`;
+
+  await uploadArtifact(ctx, binaryPath, input.binary);
+  await uploadText(
+    ctx,
+    definitionPath,
+    JSON.stringify(input.definition, null, 2),
+    'application/json',
+  );
+
+  const repo = getEntityRepo();
+  const now = new Date().toISOString();
+  const inserted = await repo.templates.insert({
+    name: input.name,
+    kind: input.kind,
+    status: 'active',
+    isActive: false, // flipped below if setActive
+    bucketTemplatePath: binaryPath,
+    bucketDefinitionPath: definitionPath,
+    promptVersion: input.definition.promptVersion,
+    createdAt: now,
+    updatedAt: now,
+  });
+  if (input.setActive) {
+    await setActiveTemplate(inserted.Id);
+  } else {
+    invalidateTemplateCache(input.kind);
+  }
+  return inserted.Id;
+}
+
+/**
+ * Replace the definition.json of an existing template (no new row created).
+ * Bumps `updatedAt` + `promptVersion`. Used by the authoring UI when COE
+ * tweaks block rules without re-uploading the binary.
+ */
+export async function updateTemplateDefinition(
+  templateId: string,
+  definition: TemplateDefinition,
+): Promise<void> {
+  const repo = getEntityRepo();
+  const target = await repo.templates.byId(templateId);
+  if (!target) throw new Error(`Template ${templateId} not found`);
+  await uploadText(
+    defaultBucketContext(),
+    target.bucketDefinitionPath,
+    JSON.stringify(definition, null, 2),
+    'application/json',
+  );
+  await repo.templates.update({
+    Id: target.Id,
+    promptVersion: definition.promptVersion,
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateTemplateCache(target.kind);
+}
+
+/**
+ * Fetch a specific template by id along with its definition.json.
+ * Used by the per-template authoring page; bypasses the active-only cache.
+ */
+export async function loadTemplate(
+  templateId: string,
+): Promise<{ record: TemplateRecord; definition: TemplateDefinition } | null> {
+  const repo = getEntityRepo();
+  const record = await repo.templates.byId(templateId);
+  if (!record) return null;
+  const definitionJson = await downloadText(
+    defaultBucketContext(),
+    record.bucketDefinitionPath,
+  );
+  const definition = JSON.parse(definitionJson) as TemplateDefinition;
+  return { record, definition };
+}
+
+/**
+ * In-memory cache for `loadActiveTemplate`. The COE rarely changes the active
+ * template, but every stage run + every export reads it, so caching the row
+ * + parsed definition.json saves dozens of round-trips per session.
+ *
+ * The entity row is checked on every call and the bucket JSON is reused only
+ * when the active row's identity + updatedAt still match. This keeps reject /
+ * retry deterministic after another tab or admin session edits a template.
+ */
+const TEMPLATE_CACHE_TTL_MS = 60_000;
+type TemplateCacheEntry = { value: ActiveTemplate; fetchedAt: number };
+const activeTemplateCache = new Map<TemplateKind, TemplateCacheEntry>();
+
+export function invalidateTemplateCache(kind?: TemplateKind): void {
+  if (kind) activeTemplateCache.delete(kind);
+  else activeTemplateCache.clear();
+  if (kind) parsedTemplateCache.delete(kind);
+  else parsedTemplateCache.clear();
+}
+
+// Cache for parseDocxBlocks(template.docx). The review-stage editor uses the
+// parsed sections to source static block content, so it pairs with
+// loadActiveTemplate. Same TTL keeps the two in sync.
+type ParsedTemplateEntry = {
+  recordId: string;
+  parsedSections: ParsedDocxSection[];
+  fetchedAt: number;
+};
+const parsedTemplateCache = new Map<TemplateKind, ParsedTemplateEntry>();
+
+/**
+ * Load the currently bound template for a given kind. Reads the entity row,
+ * downloads the definition.json from the bucket, and parses it.
+ *
+ * Returns `null` when no active template exists — callers (stage runners,
+ * job creation) should surface a "please contact admin to configure
+ * templates" message rather than fall back to hardcoded behaviour.
+ */
+export async function loadActiveTemplate(
+  kind: TemplateKind,
+  opts: { force?: boolean } = {},
+): Promise<ActiveTemplate | null> {
+  const repo = getEntityRepo();
+  const record = await repo.templates.activeForKind(kind);
+  if (!record) {
+    activeTemplateCache.delete(kind);
+    return null;
+  }
+
+  if (!opts.force) {
+    const cached = activeTemplateCache.get(kind);
+    const cacheFresh = cached && Date.now() - cached.fetchedAt < TEMPLATE_CACHE_TTL_MS;
+    const sameActiveRow =
+      cached?.value.record.Id === record.Id &&
+      cached.value.record.updatedAt === record.updatedAt &&
+      cached.value.record.bucketDefinitionPath === record.bucketDefinitionPath;
+    if (cacheFresh && sameActiveRow) {
+      const value: ActiveTemplate = { record, definition: cached.value.definition };
+      activeTemplateCache.set(kind, { value, fetchedAt: Date.now() });
+      return value;
+    }
+  }
+
+  let definitionJson: string;
+  try {
+    definitionJson = await downloadText(defaultBucketContext(), record.bucketDefinitionPath);
+  } catch (err) {
+    throw new Error(
+      `Failed to download definition.json for active ${kind} template ` +
+        `(${record.Id}, ${record.bucketDefinitionPath}): ${err instanceof Error ? err.message : err}`,
+    );
+  }
+  let definition: TemplateDefinition;
+  try {
+    definition = JSON.parse(definitionJson) as TemplateDefinition;
+  } catch (err) {
+    throw new Error(
+      `definition.json for ${kind} template ${record.Id} is not valid JSON: ${err instanceof Error ? err.message : err}`,
+    );
+  }
+  if (definition.schemaVersion !== 1) {
+    throw new Error(
+      `Unsupported TemplateDefinition.schemaVersion=${definition.schemaVersion} for ${kind} template ${record.Id}`,
+    );
+  }
+  const value: ActiveTemplate = { record, definition };
+  activeTemplateCache.set(kind, { value, fetchedAt: Date.now() });
+  return value;
+}
+
+/**
+ * Load the active template AND the parsed sections of its source docx. The
+ * review-stage editor uses the parsed sections as the source of truth for
+ * static block content (paragraph text and table rows that the COE didn't
+ * mark as dynamic) so reviewers see the same static boilerplate the export
+ * will emit, end-to-end with the LLM-authored dynamic blocks.
+ */
+export async function loadActiveTemplateWithParsed(
+  kind: TemplateKind,
+  opts: { force?: boolean } = {},
+): Promise<{ active: ActiveTemplate; parsedSections: ParsedDocxSection[] } | null> {
+  const active = await loadActiveTemplate(kind, opts);
+  if (!active) return null;
+
+  const cached = parsedTemplateCache.get(kind);
+  if (
+    !opts.force &&
+    cached &&
+    cached.recordId === active.record.Id &&
+    Date.now() - cached.fetchedAt < TEMPLATE_CACHE_TTL_MS
+  ) {
+    return { active, parsedSections: cached.parsedSections };
+  }
+
+  let parsedSections: ParsedDocxSection[] = [];
+  try {
+    const blob = await downloadArtifact(defaultBucketContext(), active.record.bucketTemplatePath);
+    parsedSections = await parseDocxBlocks(blob);
+  } catch (err) {
+    console.warn(
+      `[loadActiveTemplateWithParsed] failed to parse template binary for ${kind} ` +
+        `(${active.record.Id}, ${active.record.bucketTemplatePath}):`,
+      err,
+    );
+    // Fall through with empty parsedSections — the editor still renders
+    // dynamic content; static cards just show a "template binary
+    // unavailable" placeholder.
+  }
+  parsedTemplateCache.set(kind, {
+    recordId: active.record.Id,
+    parsedSections,
+    fetchedAt: Date.now(),
+  });
+  return { active, parsedSections };
 }
 
 // Re-exports so `@/lib/api` and `@/lib/sse` wrapper modules stay 1-line.
