@@ -20,6 +20,7 @@ import { safeParseJson } from '../uipath/jsonParsing';
 import { uploadArtifact } from '../uipath/buckets';
 import { rawArtifactPath } from '../uipath/buckets';
 import { sanitizeMermaidMarkdown } from '../shared/mermaid';
+import { guardDynamicTableMarkdown } from '../templates/dynamicTableGuard';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
 const MAX_SOURCE_CHARS = 60_000;
@@ -182,6 +183,10 @@ export const addStageDefinition: StageDefinition = {
       sections[key] = merged[key] ?? '';
     }
     sanitizeGeneratedDiagramBlocks(sections, dynamicBlocks);
+    const guardedTables = guardGeneratedDynamicTables(sections, dynamicBlocks);
+    if (guardedTables > 0) {
+      console.log(`[add] table guard normalized ${guardedTables} dynamic table(s)`);
+    }
 
     // Screenshots belong only to the Keystroke Steps block. The LLM sees
     // image URLs only for that block's chunk, and this final pass enforces
@@ -444,6 +449,26 @@ function sanitizeGeneratedDiagramBlocks(
     if (!body) continue;
     content[block.outputKey] = sanitizeMermaidMarkdown(body);
   }
+}
+
+function guardGeneratedDynamicTables(
+  content: Record<string, string>,
+  blocks: DynamicBlockHandle[],
+): number {
+  let changed = 0;
+  for (const { block } of blocks) {
+    if (block.kind !== 'dynamic_table') continue;
+    const current = content[block.outputKey];
+    if (current === undefined) continue;
+    const guarded = guardDynamicTableMarkdown(current, block);
+    if (guarded.reason && !guarded.changed) {
+      console.warn(`[add] table guard skipped ${block.outputKey}: ${guarded.reason}`);
+    }
+    if (!guarded.changed) continue;
+    content[block.outputKey] = guarded.markdown;
+    changed++;
+  }
+  return changed;
 }
 
 /**

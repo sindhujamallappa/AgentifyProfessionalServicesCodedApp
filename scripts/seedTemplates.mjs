@@ -179,7 +179,7 @@ function buildAddDefinition() {
             'Pain points and/or identified opportunities',
             'Automation Potential %',
             'Potential Time Save (Annually)',
-            'Potential Value Gain Annually ($$)',
+            'Potential Value Gain Annually (Currency)',
             'Customer Experience (High/Med/Low) & Explanation',
             'Team Member Experience (High/Med/Low) & Explanation',
             'Risk/Compliance (High/Med/Low) & Explanation',

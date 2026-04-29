@@ -13,6 +13,7 @@ import {
 import type { TemplateDefinition } from "../../templates/types";
 import type { ParsedDocxSection } from "../../templates/parseDocxBlocks";
 import { countSectionIssues } from "@/lib/placeholders";
+import { prepareMarkdownForPreview } from "@/lib/markdownPreview";
 import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { SectionEditor, preloadSectionEditorAssets } from "./SectionEditor";
 import { IssueBadge } from "./IssueBadge";
@@ -22,28 +23,6 @@ import { DELETED_SECTION_MARKER, isDeletedSectionValue } from "../../shared/sect
 const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
 
 const EDITOR_FOCUS_DELAY_MS = 180;
-
-// GFM requires the separator row column count to match the header row.
-// The LLM occasionally emits one fewer separator cell (e.g. 6 dashes for a
-// 7-column header). remark-gfm is strict and falls back to plain text in that
-// case, while the docx exporter handles it gracefully. This normalizer fixes
-// the mismatch so Streamdown always renders a proper table.
-function fixTableSeparators(md: string): string {
-  const lines = md.split("\n");
-  for (let i = 1; i < lines.length; i++) {
-    const sep = lines[i].trim();
-    if (!sep.startsWith("|") || !sep.endsWith("|")) continue;
-    if (!/^[\|:\- ]+$/.test(sep)) continue;
-    const prev = lines[i - 1].trim();
-    if (!prev.startsWith("|") || !prev.endsWith("|")) continue;
-    const headerCols = prev.split("|").filter((c) => c.trim() !== "").length;
-    const sepCols = sep.split("|").filter((c) => c.trim() !== "").length;
-    if (headerCols !== sepCols) {
-      lines[i] = "|" + Array(headerCols).fill("---|").join("");
-    }
-  }
-  return lines.join("\n");
-}
 
 // Pass `image://` URLs through unchanged so the JobImage component
 // override resolves them per-image. Without overriding urlTransform,
@@ -1388,7 +1367,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
                 !isDeletedSectionValue(content[group.introKey]) &&
                 (() => {
                 const introKey = group.introKey!;
-                const resolvedIntro = fixTableSeparators(resolvedContent[introKey] ?? content[introKey] ?? "");
+                const resolvedIntro = prepareMarkdownForPreview(resolvedContent[introKey] ?? content[introKey] ?? "");
                 const isIntroEditing = editingKey === introKey;
                 const introSaving = sectionSaving.has(introKey);
                 const introSavedAt = sectionSavedAt[introKey];
@@ -1460,7 +1439,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
                   const saving = sectionSaving.has(key);
                   const savedAt = sectionSavedAt[key];
                   const body = resolvedContent[key] ?? content[key] ?? "";
-                  const resolvedBody = fixTableSeparators(
+                  const resolvedBody = prepareMarkdownForPreview(
                     body.trim().length > 0 ? body : "_Not yet drafted._",
                   );
 
@@ -1468,7 +1447,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
                   const preambleKey = PREAMBLE_FOR[key];
                   const preambleBody = preambleKey ? (resolvedContent[preambleKey] ?? content[preambleKey] ?? "") : "";
                   const resolvedPreamble = preambleKey
-                    ? fixTableSeparators(
+                    ? prepareMarkdownForPreview(
                         preambleBody.trim().length > 0 ? preambleBody : "_No introduction text._",
                       )
                     : "";

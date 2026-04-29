@@ -7,6 +7,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 import "streamdown/styles.css";
 import { resolveImageUrlsInMarkdownAsync, rewriteImageUrlsForRender } from "@/lib/api";
+import { prepareMarkdownForPreview } from "@/lib/markdownPreview";
 import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { JobImage } from "./JobImage";
 
@@ -237,7 +238,7 @@ export function MarkdownUnifiedEditor({
               code: MermaidCode as any,
             }}
           >
-            {rewriteImageUrlsForRender(resolvedPreview)}
+            {rewriteImageUrlsForRender(prepareMarkdownForPreview(resolvedPreview))}
           </Streamdown>
         </div>
       </div>

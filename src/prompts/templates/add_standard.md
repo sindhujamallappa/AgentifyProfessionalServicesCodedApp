@@ -256,7 +256,7 @@ Discuss with SA to identify how much can be straight through automation processi
 10
 Potential Time Save (Annually)
 11
-Potential Value Gain Annually ($$)
+Potential Value Gain Annually (Currency)
 <Annual Hour save * Hourly wage>
 12
 Customer Experience (High/Med/Low) & Explanation
