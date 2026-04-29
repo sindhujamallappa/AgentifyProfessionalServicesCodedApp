@@ -1,7 +1,5 @@
 /**
- * Tolerant JSON parsing for LLM output. Ported from backend's
- * services/llm/parsing.py::safe_parse_json. The LLM Gateway occasionally
- * returns:
+ * Tolerant JSON parsing for LLM output. The LLM Gateway occasionally returns:
  *   - JSON wrapped in ```json … ``` fences
  *   - Truncated JSON (max_tokens exhausted mid-string)
  *   - Unescaped newlines / mid-string noise
@@ -11,7 +9,7 @@
  * can see — so even a truncated response lights up most of the editor.
  */
 
-export interface SafeParseOptions {
+interface SafeParseOptions {
   /** Canonical list of section keys expected for this stage. Any missing
    *  keys are filled with ''. */
   keys: readonly string[];

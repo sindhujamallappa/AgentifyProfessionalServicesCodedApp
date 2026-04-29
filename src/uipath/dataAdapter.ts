@@ -1,6 +1,6 @@
 /**
  * Adapter that exposes the `Job / StageDetail / StageOutput / AgentEvent` API
- * the ported components consume, backed by UiPath Data Fabric entities and
+ * the ported components consume, backed by UiPath Data Service entities and
  * Storage Buckets. Replaces lib/api.ts and lib/sse.ts from the reference app.
  *
  * Design notes:
@@ -9,27 +9,23 @@
  *   - StageOutput is synthesized from AgentifyStage.contentMd / contentJson
  *     plus aggregated AgentifyLLMRun token totals — no separate entity.
  *   - Job-level status is derived from child stages, not stored on Project.
- *   - Image extraction is not implemented (no server side); image helpers
- *     are pass-throughs. Export URLs are generated on demand in the UI.
- *   - AgentEvent streaming is stubbed; restore once a streaming source is
- *     wired (UiPath Conversational Agent WS or polling on Stage rows).
+ *   - PDF/DOCX image extraction runs in the browser and stores images in the
+ *     configured bucket. Renderers resolve image:// references on demand.
+ *   - Job updates are polling-based. subscribeJobEvents keeps the old event
+ *     shape so UI components do not need to know about the transport.
  */
 import {
   type BucketContext,
-  codeGenBundlePath,
   defaultBucketContext,
   deleteBucketFile,
   deleteProjectFiles,
   downloadArtifact,
   downloadText,
-  getDownloadUrl,
   imageBucketPath,
-  legacyStageContentMdPath,
   listProjectImages,
   rawArtifactPath,
   stageContentJsonPath,
   stageContentMdPath,
-  stageOutputPath,
   uploadArtifact,
   uploadText,
 } from './buckets';
@@ -50,9 +46,9 @@ import { STAGE_ORDER, type StageKind } from '../stages/types';
 
 // ─── API types (mirror lib/api.ts in the reference) ────────────────────────
 
-export type JobStatus = 'uploaded' | 'running' | 'awaiting_review' | 'approved' | 'failed';
-export type UIStageStatus = 'pending' | 'running' | 'awaiting_review' | 'approved' | 'failed';
-export type InputType = 'doc' | 'pdf' | 'video' | 'transcript' | 'meeting_url' | 'pdd_doc';
+type JobStatus = 'uploaded' | 'running' | 'awaiting_review' | 'approved' | 'failed';
+type UIStageStatus = 'pending' | 'running' | 'awaiting_review' | 'approved' | 'failed';
+type InputType = 'doc' | 'pdf' | 'video' | 'transcript' | 'pdd_doc';
 type UploadFileInputType = 'pdd_doc' | 'video' | 'transcript';
 
 export interface StageSummary {
@@ -70,7 +66,6 @@ export interface Job {
   input_type: InputType;
   project_name?: string | null;
   source_filename?: string | null;
-  source_url?: string | null;
   status: JobStatus;
   error?: string | null;
   created_at: string;
@@ -78,7 +73,7 @@ export interface Job {
   stages: StageSummary[];
 }
 
-export interface StageOutput {
+interface StageOutput {
   id: string;
   stage_id: string;
   content_json: Record<string, unknown>;
@@ -112,7 +107,7 @@ export interface HealthInfo {
   model_display: string;
 }
 
-export interface OpenInStudioResult {
+interface OpenInStudioResult {
   status: 'ok' | 'error' | 'missing_cli';
   hint: string;
   stdout: string;
@@ -120,13 +115,13 @@ export interface OpenInStudioResult {
   project_dir?: string;
 }
 
-export interface AutopilotResult {
+interface AutopilotResult {
   status: 'ok' | 'error';
   hint: string;
   chars_sent?: number;
 }
 
-export type AgentEvent = {
+type AgentEvent = {
   seq: number;
   type: string;
   stage_id: string;
@@ -146,7 +141,6 @@ function toUIStageStatus(status: StageRecord['status']): UIStageStatus {
     case 'awaiting_approval':
       return 'awaiting_review';
     case 'approved':
-    case 'complete':
       return 'approved';
     case 'rejected':
       return 'failed';
@@ -177,7 +171,7 @@ const STALE_RUNNING_THRESHOLD_MS = 10 * 60 * 1000; // 10 minutes
 function toStageSummary(s: StageRecord): StageSummary {
   const rawStatus = toUIStageStatus(s.status);
   let status = rawStatus;
-  let error = (s as StageRecord & { errorDesc?: string }).errorDesc ?? null;
+  let error = s.errorDesc ?? null;
   if (rawStatus === 'running' && s.startedAt) {
     const startedAtMs = Date.parse(s.startedAt);
     if (
@@ -209,7 +203,7 @@ function toStageDetail(s: StageRecord, output: StageOutput | null): StageDetail 
     kind: s.kind,
     order: s.sequence,
     status: toUIStageStatus(s.status),
-    error: (s as StageRecord & { errorDesc?: string }).errorDesc ?? null,
+    error: s.errorDesc ?? null,
     output,
     started_at: s.startedAt ?? null,
     completed_at: s.completedAt ?? null,
@@ -217,27 +211,19 @@ function toStageDetail(s: StageRecord, output: StageOutput | null): StageDetail 
 }
 
 function toJob(project: ProjectRecord, stages: StageRecord[]): Job {
-  const p = project as ProjectRecord & {
-    inputType?: string;
-    sourceFilename?: string;
-    sourceUrl?: string;
-    updatedAt?: string;
-    errorDesc?: string;
-  };
   const stageSummaries = stages
     .slice()
     .sort((a, b) => a.sequence - b.sequence)
     .map(toStageSummary);
   return {
     id: project.Id,
-    input_type: normalizeInputType(p.inputType, p.sourceFilename) ?? 'doc',
+    input_type: normalizeInputType(project.inputType, project.sourceFilename) ?? 'doc',
     project_name: project.name,
-    source_filename: p.sourceFilename ?? null,
-    source_url: p.sourceUrl ?? null,
+    source_filename: project.sourceFilename ?? null,
     status: deriveJobStatus(stageSummaries),
-    error: p.errorDesc ?? null,
+    error: project.errorDesc ?? null,
     created_at: project.createdAt,
-    updated_at: p.updatedAt ?? project.createdAt,
+    updated_at: project.updatedAt ?? project.createdAt,
     stages: stageSummaries,
   };
 }
@@ -252,7 +238,7 @@ const JOBS_CACHE_TTL_MS = 30_000;
 let jobsCache: { value: Job[]; at: number } | null = null;
 let jobsInFlight: Promise<Job[]> | null = null;
 
-export function invalidateJobsCache(): void {
+function invalidateJobsCache(): void {
   jobsCache = null;
 }
 
@@ -307,7 +293,7 @@ type JobCacheEntry = { value: Job; at: number };
 const jobCache = new Map<string, JobCacheEntry>();
 const jobInFlight = new Map<string, Promise<Job>>();
 
-export function invalidateJobCache(id?: string): void {
+function invalidateJobCache(id?: string): void {
   if (id !== undefined) jobCache.delete(id);
   else jobCache.clear();
 }
@@ -344,18 +330,10 @@ export async function getJob(id: string, opts?: { force?: boolean }): Promise<Jo
 }
 
 async function buildStageOutput(stage: StageRecord): Promise<StageOutput | null> {
-  const s = stage as StageRecord & {
-    contentMd?: string;
-    contentJson?: string;
-    version?: number;
-    approvedAt?: string;
-    status: StageRecord['status'];
-  };
-
   // Running stages never return their previous output — we want the UI to
   // render the "regenerating" / "waiting for agent" state instead of the
   // stale draft until the new content lands.
-  if (s.status === 'running') return null;
+  if (stage.status === 'running') return null;
 
   // Full content lives in the bucket (MULTILINE_TEXT caps at 10k chars).
   // contentMd on the row is just a preview; contentJson is never stored
@@ -365,37 +343,29 @@ async function buildStageOutput(stage: StageRecord): Promise<StageOutput | null>
   let fullMd = '';
   let haveOutput = false;
 
-  if (s.outputBucketPath) {
+  if (stage.outputBucketPath) {
     try {
-      const raw = await downloadText(ctx, s.outputBucketPath);
+      const raw = await downloadText(ctx, stage.outputBucketPath);
       parsedJson = JSON.parse(raw) as Record<string, unknown>;
       haveOutput = true;
     } catch (err) {
       console.warn(`[buildStageOutput] failed to load JSON from bucket: ${err}`);
     }
-    const mdPaths = [
-      stageContentMdPath(stage.projectId, stage.kind),
-      legacyStageContentMdPath(stage.projectId, stage.kind),
-    ].filter((path): path is string => Boolean(path));
-    for (const mdPath of mdPaths) {
-      try {
-        fullMd = await downloadText(ctx, mdPath);
-        haveOutput = true;
-        break;
-      } catch {
-        // Try legacy pdd/sdd markdown paths for existing jobs before falling
-        // back to the preview stored on the row.
-      }
+    try {
+      fullMd = await downloadText(ctx, stageContentMdPath(stage.projectId, stage.kind));
+      haveOutput = true;
+    } catch {
+      // Fall back to the preview stored on the row.
     }
     if (!fullMd) {
-      fullMd = s.contentMd ?? '';
+      fullMd = stage.contentMd ?? '';
     }
-  } else if (s.contentMd || s.contentJson) {
+  } else if (stage.contentMd || stage.contentJson) {
     // Legacy rows that predate the bucket migration.
-    fullMd = s.contentMd ?? '';
-    if (s.contentJson) {
+    fullMd = stage.contentMd ?? '';
+    if (stage.contentJson) {
       try {
-        parsedJson = JSON.parse(s.contentJson) as Record<string, unknown>;
+        parsedJson = JSON.parse(stage.contentJson) as Record<string, unknown>;
       } catch {
         parsedJson = {};
       }
@@ -420,8 +390,8 @@ async function buildStageOutput(stage: StageRecord): Promise<StageOutput | null>
     stage_id: stage.Id,
     content_json: parsedJson,
     content_md: fullMd,
-    version: s.version ?? 1,
-    approved_at: s.approvedAt ?? null,
+    version: stage.version ?? 1,
+    approved_at: stage.approvedAt ?? null,
     token_usage: tokenUsage,
     generation_ms: generationMs,
     run_count: runs.length,
@@ -442,7 +412,7 @@ type StageCacheEntry = {
 const stageCache = new Map<string, StageCacheEntry>();
 const stageInFlight = new Map<string, Promise<StageDetail>>();
 
-export function invalidateStageCache(id?: string): void {
+function invalidateStageCache(id?: string): void {
   if (id !== undefined) {
     stageCache.delete(id);
     stageInFlight.delete(id);
@@ -456,12 +426,11 @@ async function fetchStageFresh(id: string): Promise<StageDetail> {
   const repo = getEntityRepo();
   const stage = await repo.stages.byId(id);
   if (!stage) throw new Error(`Stage ${id} not found`);
-  const s = stage as StageRecord & { version?: number };
   const cached = stageCache.get(id);
   if (
     cached &&
-    cached.version === (s.version ?? 1) &&
-    cached.status === s.status
+    cached.version === (stage.version ?? 1) &&
+    cached.status === stage.status
   ) {
     return cached.value;
   }
@@ -469,8 +438,8 @@ async function fetchStageFresh(id: string): Promise<StageDetail> {
   const detail = toStageDetail(stage, output);
   stageCache.set(id, {
     value: detail,
-    version: s.version ?? 1,
-    status: s.status,
+    version: stage.version ?? 1,
+    status: stage.status,
   });
   return detail;
 }
@@ -520,8 +489,7 @@ function normalizeInputType(
     value === 'doc' ||
     value === 'pdf' ||
     value === 'video' ||
-    value === 'transcript' ||
-    value === 'meeting_url'
+    value === 'transcript'
   ) {
     return value;
   }
@@ -539,7 +507,7 @@ async function createInitialStages(projectId: string): Promise<StageRecord[]> {
         kind,
         status: 'pending',
         sequence: i,
-        ...({ version: 1 } as Partial<StageRecord>),
+        version: 1,
       }),
     ),
   );
@@ -561,11 +529,9 @@ export async function uploadFile(
     status: 'active',
     currentStageKind: 'add',
     createdAt,
-    ...({
-      inputType: storedInputType,
-      sourceFilename: file.name,
-      updatedAt: createdAt,
-    } as Partial<ProjectRecord>),
+    inputType: storedInputType,
+    sourceFilename: file.name,
+    updatedAt: createdAt,
   });
 
   const artifactKey = crypto.randomUUID();
@@ -639,38 +605,6 @@ async function firstStageKickoff(
   }
 }
 
-export async function uploadUrl(
-  url: string,
-  projectName: string,
-): Promise<{ job_id: string; job: Job }> {
-  const repo = getEntityRepo();
-  const createdAt = nowIso();
-  const ownerEmail = await currentOwnerEmail();
-  const project = await repo.projects.insert({
-    name: projectName,
-    ownerEmail,
-    status: 'active',
-    currentStageKind: 'add',
-    createdAt,
-    ...({
-      inputType: 'meeting_url',
-      sourceUrl: url,
-      updatedAt: createdAt,
-    } as Partial<ProjectRecord>),
-  });
-  const stages = await createInitialStages(project.Id);
-  const kickoff = await firstStageKickoff(stages);
-  const patched = stages.map((s) =>
-    kickoff && s.Id === kickoff.stageId
-      ? ({ ...s, status: 'running', startedAt: kickoff.startedAt } as StageRecord)
-      : s,
-  );
-  const job = toJob(project, patched);
-  jobCache.set(project.Id, { value: job, at: Date.now() });
-  invalidateJobsCache();
-  return { job_id: project.Id, job };
-}
-
 export async function saveStageOutput(
   id: string,
   content_json: Record<string, unknown>,
@@ -682,11 +616,6 @@ export async function saveStageOutput(
   // the new bucket objects and bump the version.
   const stage = await repo.stages.byId(id);
   if (!stage) throw new Error(`Stage ${id} not found`);
-  const s = stage as StageRecord & {
-    contentMd?: string;
-    version?: number;
-    approvedAt?: string;
-  };
   const embeddedMd = typeof content_json._md === 'string' ? content_json._md : undefined;
   const json = { ...content_json };
   delete json._md;
@@ -696,7 +625,7 @@ export async function saveStageOutput(
   const ctx = defaultBucketContext();
   const jsonPath = stageContentJsonPath(projectId, kind);
   const mdPath = stageContentMdPath(projectId, kind);
-  const nextVersion = (s.version ?? 1) + 1;
+  const nextVersion = (stage.version ?? 1) + 1;
 
   const uploads: Promise<void>[] = [
     uploadText(ctx, jsonPath, JSON.stringify(json), 'application/json'),
@@ -709,10 +638,8 @@ export async function saveStageOutput(
   await repo.stages.update({
     Id: id,
     outputBucketPath: jsonPath,
-    ...({
-      ...(embeddedMd !== undefined ? { contentMd: embeddedMd.slice(0, 9_500) } : {}),
-      version: nextVersion,
-    } as Partial<StageRecord>),
+    ...(embeddedMd !== undefined ? { contentMd: embeddedMd.slice(0, 9_500) } : {}),
+    version: nextVersion,
   });
 
   invalidateJobsCache();
@@ -722,9 +649,9 @@ export async function saveStageOutput(
     id,
     stage_id: id,
     content_json: json,
-    content_md: embeddedMd ?? s.contentMd ?? '',
+    content_md: embeddedMd ?? stage.contentMd ?? '',
     version: nextVersion,
-    approved_at: s.approvedAt ?? null,
+    approved_at: stage.approvedAt ?? null,
     token_usage: null,
     generation_ms: null,
     run_count: 0,
@@ -742,7 +669,7 @@ export async function approveStage(id: string): Promise<StageDetail> {
     Id: id,
     status: 'approved',
     completedAt: now,
-    ...({ approvedAt: now } as Partial<StageRecord>),
+    approvedAt: now,
   });
   invalidateJobsCache();
   invalidateStageCache(id);
@@ -798,11 +725,9 @@ export async function restartStage(id: string): Promise<void> {
     status: 'running',
     startedAt,
     outputBucketPath: '',
-    ...({
-      errorDesc: '',
-      contentMd: '',
-      approvedAt: null,
-    } as Partial<StageRecord>),
+    errorDesc: '',
+    contentMd: '',
+    approvedAt: null,
   });
   invalidateJobsCache();
   invalidateStageCache(id);
@@ -819,7 +744,7 @@ export async function restartStage(id: string): Promise<void> {
 }
 
 // Delete a project and everything under it: child entity rows
-// (LLMRun + Approval + Artifact + Stage) and every blob under
+// (LLMRun + Artifact + Stage) and every blob under
 // projects/{id}/. If the full child purge cannot complete for an older run,
 // remove the project row so the UI still drops it from active job lists.
 export async function deleteJob(id: string): Promise<void> {
@@ -827,7 +752,7 @@ export async function deleteJob(id: string): Promise<void> {
   let stageIds: string[] = [];
 
   // 1. Bucket purge is required before entity rows are removed. If storage
-  //    cleanup fails, keep the Data Fabric rows so the user can retry instead
+  //    cleanup fails, keep the Data Service rows so the user can retry instead
   //    of orphaning bucket files with no job record pointing to them.
   try {
     const result = await deleteProjectFiles(defaultBucketContext(), id);
@@ -847,18 +772,13 @@ export async function deleteJob(id: string): Promise<void> {
     //    returned by both forStage() and forProject(), so de-dupe before delete.
     const stages = await repo.stages.forProject(id);
     stageIds = uniqueRecordIds(stages);
-    const [llmRunRows, approvalRows, stageArtifactRows, projectArtifactRows] =
+    const [llmRunRows, stageArtifactRows, projectArtifactRows] =
       await Promise.all([
         stageIds.length > 0
           ? Promise.all(stageIds.map((sid) => repo.llmRuns.forStage(sid))).then((groups) =>
               groups.flat(),
             )
           : Promise.resolve([] as LLMRunRecord[]),
-        stageIds.length > 0
-          ? Promise.all(stageIds.map((sid) => repo.approvals.forStage(sid))).then((groups) =>
-              groups.flat(),
-            )
-          : Promise.resolve([]),
         stageIds.length > 0
           ? Promise.all(stageIds.map((sid) => repo.artifacts.forStage(sid))).then((groups) =>
               groups.flat(),
@@ -869,7 +789,6 @@ export async function deleteJob(id: string): Promise<void> {
 
     await Promise.all([
       repo.llmRuns.deleteMany(uniqueRecordIds(llmRunRows)),
-      repo.approvals.deleteMany(uniqueRecordIds(approvalRows)),
       repo.artifacts.deleteMany(uniqueRecordIds([...stageArtifactRows, ...projectArtifactRows])),
     ]);
 
@@ -905,12 +824,9 @@ export async function cloneJob(id: string): Promise<{ job_id: string }> {
     status: 'active',
     currentStageKind: 'add',
     createdAt,
-    ...({
-      inputType: normalizeInputType(original.input_type) ?? 'doc',
-      sourceFilename: original.source_filename ?? undefined,
-      sourceUrl: original.source_url ?? undefined,
-      updatedAt: createdAt,
-    } as Partial<ProjectRecord>),
+    inputType: normalizeInputType(original.input_type) ?? 'doc',
+    sourceFilename: original.source_filename ?? undefined,
+    updatedAt: createdAt,
   });
   await createInitialStages(project.Id);
   invalidateJobsCache();
@@ -934,9 +850,6 @@ export function stageDocxUrl(id: string): string {
 }
 export function stageXlsxUrl(id: string): string {
   return `#/export/xlsx/${id}`;
-}
-export function stageZipUrl(id: string): string {
-  return `#/export/zip/${id}`;
 }
 
 // ─── Studio handoff — stubbed for MVP, deep link wired later ───────────────
@@ -1111,19 +1024,6 @@ export async function resolveImageUrlsInMarkdownAsync(md: string): Promise<strin
   return resolveImageUrls(md);
 }
 
-export async function resolveImageUrlsInHtmlAsync(html: string): Promise<string> {
-  return resolveImageUrls(html);
-}
-
-// Kept for backward compatibility — callers that cannot easily go async.
-export function resolveImageUrlsInMarkdown(md: string): string {
-  return md ?? '';
-}
-
-export function resolveImageUrlsInHtml(html: string): string {
-  return html ?? '';
-}
-
 export async function listJobImages(jobId: string): Promise<string[]> {
   try {
     const images = await listProjectImages(defaultBucketContext(), jobId);
@@ -1135,7 +1035,7 @@ export async function listJobImages(jobId: string): Promise<string[]> {
   }
 }
 
-// ─── stub the job-level event stream ───────────────────────────────────────
+// ─── job-level event polling ───────────────────────────────────────────────
 
 /**
  * Polling fallback for the reference app's SSE stream. Every POLL_INTERVAL_MS
@@ -1309,10 +1209,8 @@ function thinkingText(stageKind: string | undefined, elapsedSec: number): string
   const label = (() => {
     switch (stageKind) {
       case 'add':
-      case 'pdd':
         return 'Drafting the Agent Design Document (ADD)';
       case 'asdd':
-      case 'sdd':
         return 'Drafting the Agentic Solution Design Document (ASDD)';
       case 'test_cases':
         return 'Generating positive / negative test cases and UAT plan';
@@ -1340,7 +1238,7 @@ function inputTypeToArtifactKind(t: InputType | UploadFileInputType): ArtifactRe
   if (t === 'pdd_doc' || t === 'doc' || t === 'pdf') return 'brd';
   if (t === 'video') return 'video';
   if (t === 'transcript') return 'transcript';
-  return 'meeting_url';
+  return 'brd';
 }
 
 // ─── templates ─────────────────────────────────────────────────────────────
@@ -1350,7 +1248,7 @@ export interface ActiveTemplate {
   definition: TemplateDefinition;
 }
 
-export interface TemplateUploadInput {
+interface TemplateUploadInput {
   name: string;
   kind: TemplateKind;
   /** Raw binary bytes (from a File / Blob the user uploaded). */
@@ -1489,22 +1387,6 @@ export async function deleteTemplateHard(templateId: string): Promise<void> {
     }),
   ]);
   await repo.templates.delete(templateId);
-  invalidateTemplateCache(target.kind);
-}
-
-/**
- * Restore an archived template. Does NOT auto-activate — the user must
- * explicitly mark it active again.
- */
-export async function restoreTemplate(templateId: string): Promise<void> {
-  const repo = getEntityRepo();
-  const target = await repo.templates.byId(templateId);
-  if (!target) throw new Error(`Template ${templateId} not found`);
-  await repo.templates.update({
-    Id: target.Id,
-    status: 'active',
-    updatedAt: new Date().toISOString(),
-  });
   invalidateTemplateCache(target.kind);
 }
 
@@ -1649,7 +1531,7 @@ const TEMPLATE_CACHE_TTL_MS = 60_000;
 type TemplateCacheEntry = { value: ActiveTemplate; fetchedAt: number };
 const activeTemplateCache = new Map<TemplateKind, TemplateCacheEntry>();
 
-export function invalidateTemplateCache(kind?: TemplateKind): void {
+function invalidateTemplateCache(kind?: TemplateKind): void {
   if (kind) activeTemplateCache.delete(kind);
   else activeTemplateCache.clear();
   if (kind) parsedTemplateCache.delete(kind);
@@ -1799,5 +1681,5 @@ export async function loadActiveTemplateWithParsed(
   return { active, parsedSections };
 }
 
-// Re-exports so `@/lib/api` and `@/lib/sse` wrapper modules stay 1-line.
-export { codeGenBundlePath, stageOutputPath, downloadArtifact, getDownloadUrl };
+// Re-export so `@/lib/api` can stay a 1-line wrapper for UI callers.
+export { downloadArtifact };

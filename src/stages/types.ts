@@ -1,52 +1,30 @@
-export type LegacyStageKind = 'pdd' | 'sdd';
-export type CanonicalStageKind = 'add' | 'asdd' | 'test_cases' | 'code_gen';
-export type StageKind = CanonicalStageKind | LegacyStageKind;
-
-export const STAGE_ORDER: readonly CanonicalStageKind[] = [
+export const STAGE_ORDER = [
   'add',
   'asdd',
   'test_cases',
   'code_gen',
 ] as const;
 
-export const STAGE_LABEL: Record<StageKind, string> = {
-  add: 'ADD',
-  asdd: 'ASDD',
-  pdd: 'ADD',
-  sdd: 'ASDD',
-  test_cases: 'Test Cases',
-  code_gen: 'Code Generation',
-};
-
-export function normalizeStageKind(kind: string | null | undefined): CanonicalStageKind | null {
-  if (kind === 'pdd' || kind === 'add') return 'add';
-  if (kind === 'sdd' || kind === 'asdd') return 'asdd';
-  if (kind === 'test_cases' || kind === 'code_gen') return kind;
-  return null;
-}
+export type StageKind = (typeof STAGE_ORDER)[number];
 
 export type StageStatus =
   | 'pending'
   | 'running'
   | 'awaiting_approval'
   | 'approved'
-  | 'rejected'
-  | 'complete';
+  | 'rejected';
 
 export type ArtifactKind =
   | 'brd'
   | 'video'
   | 'transcript'
-  | 'meeting_url'
   | 'add_docx'
   | 'asdd_docx'
   | 'test_xlsx'
   | 'briefing'
   | 'bundle_zip';
 
-export type OutputFormat = 'docx' | 'xlsx' | 'bundle';
-
-export interface ArtifactRef {
+interface ArtifactRef {
   id: string;
   kind: ArtifactKind;
   bucketPath: string;
@@ -67,7 +45,7 @@ export interface StageInput {
   previousOutputs: Partial<Record<StageKind, PreviousStageOutput>>;
 }
 
-export interface StageOutput {
+interface StageOutput {
   artifact: ArtifactRef;
   summary?: string;
 }
@@ -89,9 +67,5 @@ export interface StageContext {
 
 export interface StageDefinition {
   kind: StageKind;
-  label: string;
-  requiresApproval: boolean;
-  outputFormat: OutputFormat;
-  promptRef?: { module: string; version: string };
   run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent>;
 }

@@ -81,19 +81,22 @@ Important runtime points:
 
 ### Data Service Entities
 
-The app expects six entity IDs in `.env`:
+The app expects five entity IDs in `.env`:
 
 | Entity | Purpose |
 | --- | --- |
 | `Project` | One row per job. Stores project name, owner, source metadata, active/archive state, current stage. |
 | `Stage` | One row per pipeline stage. Stores kind, sequence, status, output bucket path, preview, version, timestamps, and error text. |
 | `Artifact` | Raw uploaded files and stage-related binary artifacts. |
-| `Approval` | Approval/rejection audit rows for reviewable stages. |
 | `LLMRun` | One row per LLM request with model, prompt version, token counts, latency, and status. |
 | `Template` | Uploaded ADD/ASDD/Test Cases templates and their `definition.json` metadata. |
 
 Job status is derived from child stage rows at read time. The project row is
 not the source of truth for pipeline progress.
+
+Current persisted stage statuses are `pending`, `running`,
+`awaiting_approval`, `approved`, and `rejected`. The UI maps
+`awaiting_approval` to the review state and `rejected` to the failed state.
 
 ### Storage Bucket Layout
 
@@ -143,6 +146,10 @@ Template lifecycle:
 
 Dynamic table output is guarded after LLM generation so row counts and locked
 column values can be preserved when the template rules require it.
+
+`npm run seed:templates` seeds bundled active defaults for ADD, ASDD, and Test
+Cases. It is idempotent and skips a template kind that already has an active
+template.
 
 ## Source Inputs
 
@@ -277,7 +284,6 @@ VITE_UIPATH_BUCKET_ID=<bucket-id>
 VITE_UIPATH_ENTITY_PROJECT_ID=<guid>
 VITE_UIPATH_ENTITY_STAGE_ID=<guid>
 VITE_UIPATH_ENTITY_ARTIFACT_ID=<guid>
-VITE_UIPATH_ENTITY_APPROVAL_ID=<guid>
 VITE_UIPATH_ENTITY_LLMRUN_ID=<guid>
 VITE_UIPATH_ENTITY_TEMPLATE_ID=<guid>
 
@@ -299,9 +305,8 @@ Apps injects client ID, scope, base URL, org, tenant, and redirect URI.
 ## Scripts
 
 ```bash
-npm run provision:entities    # Create Data Service entities
-npm run provision:fields      # Add/migrate expected fields
-npm run seed:templates        # Seed bundled templates into bucket/entity rows
+npm run provision:entities    # Create/migrate the five Data Service entity schemas
+npm run seed:templates        # Seed active ADD, ASDD, and Test Cases templates
 npm run diagnose:binding      # Diagnose template -> output binding
 npm run probe:entities        # Check entity access
 npm run probe:bucket          # Check bucket access
@@ -315,6 +320,9 @@ npm run reset:stale <stageId> # Reset stuck running stage
 
 Provisioning and probe scripts run in Node, not Vite. They use `UIPATH_SECRET`
 and the same tenant/entity/bucket IDs from `.env`.
+
+`provision:entities` also adds missing fields to existing entities. The old
+separate field-migration script was removed during cleanup.
 
 ## Deployment
 
@@ -360,7 +368,7 @@ src/
     routes/                 Home, Jobs, Job Detail, Templates, Template Editor
     components/             Editors, previews, dialogs, gallery, kanban, handoff view
     lib/                    UI shims, formatting, liveness, placeholder helpers
-scripts/                    Provision, probe, migration, and smoke-test CLIs
+scripts/                    Provision, seed, probe, and smoke-test CLIs
 public/                     Static assets
 ```
 

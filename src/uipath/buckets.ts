@@ -39,18 +39,10 @@ function assertSafeSegment(segment: string, kind: string): void {
   }
 }
 
-type StageBucketKind = StageKind | 'add' | 'asdd';
+type StageBucketKind = StageKind;
 
 function stageBucketSegment(kind: StageBucketKind): string {
-  if (kind === 'pdd') return 'add';
-  if (kind === 'sdd') return 'asdd';
   return kind;
-}
-
-function legacyStageBucketSegment(kind: StageBucketKind): string | null {
-  if (kind === 'pdd' || kind === 'add') return 'pdd';
-  if (kind === 'sdd' || kind === 'asdd') return 'sdd';
-  return null;
 }
 
 export function rawArtifactPath(projectId: string, artifactId: string, filename: string): string {
@@ -58,33 +50,6 @@ export function rawArtifactPath(projectId: string, artifactId: string, filename:
   assertSafeSegment(artifactId, 'artifactId');
   assertSafeSegment(filename, 'filename');
   return `projects/${projectId}/raw/${artifactId}/${filename}`;
-}
-
-export function stageOutputPath(projectId: string, kind: StageBucketKind, filename: string): string {
-  assertSafeSegment(projectId, 'projectId');
-  assertSafeSegment(filename, 'filename');
-  return `projects/${projectId}/stages/${stageBucketSegment(kind)}/output/${filename}`;
-}
-
-export function codeGenBundlePath(projectId: string, filename: string): string {
-  assertSafeSegment(projectId, 'projectId');
-  assertSafeSegment(filename, 'filename');
-  return `projects/${projectId}/stages/code_gen/bundle/${filename}`;
-}
-
-/**
- * Bucket path for COE-uploaded templates. The folder layout is:
- *   /templates/{templateId}/template.docx     ← original Word/Excel binary
- *   /templates/{templateId}/definition.json   ← TemplateDefinition JSON
- *
- * Both files share the same templateId so downloads + invalidation key on
- * the same identifier as the entity row's Id. Leading slash matches the
- * imageBucketPath convention — the SDK's listing/getReadUri requires it.
- */
-export function templatePath(templateId: string, filename: string): string {
-  assertSafeSegment(templateId, 'templateId');
-  assertSafeSegment(filename, 'filename');
-  return `/templates/${templateId}/${filename}`;
 }
 
 export async function uploadArtifact(
@@ -104,7 +69,7 @@ export async function uploadArtifact(
   }
 }
 
-export async function getDownloadUrl(
+async function getDownloadUrl(
   ctx: BucketContext,
   path: string,
   expiryInMinutes = 10,
@@ -151,12 +116,6 @@ export function stageContentJsonPath(projectId: string, kind: StageBucketKind): 
   return `projects/${projectId}/stages/${stageBucketSegment(kind)}/output/content.json`;
 }
 
-export function legacyStageContentMdPath(projectId: string, kind: StageBucketKind): string | null {
-  const legacy = legacyStageBucketSegment(kind);
-  if (!legacy || legacy === stageBucketSegment(kind)) return null;
-  return `projects/${projectId}/stages/${legacy}/output/content.md`;
-}
-
 // Reconstructs the bucket path for an image from its filename. Note the
 // leading slash — the SDK lists files with the `/projects/...` prefix, and
 // `getReadUri` (used to mint the signed download URL) is strict about
@@ -188,7 +147,7 @@ export async function listProjectImages(
 // Lists every file under projects/{projectId}/. Returns the full bucket
 // paths (the form the SDK uses, with the leading slash) so callers can
 // pass them straight to deleteBucketFile.
-export async function listProjectFiles(
+async function listProjectFiles(
   ctx: BucketContext,
   projectId: string,
 ): Promise<string[]> {

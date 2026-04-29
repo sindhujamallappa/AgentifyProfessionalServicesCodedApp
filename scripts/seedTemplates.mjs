@@ -1,11 +1,9 @@
 /**
- * Seed the AgentifyTemplate entity with the existing ADD and ASDD templates.
+ * Seed the AgentifyTemplate entity with the bundled generation defaults.
  *
- * This is the migration step that turns the hardcoded ADD/ASDD pipeline into
- * a template-driven one:
- *   1. Reads the bundled add_template.docx + asdd_template.dotx from disk.
- *   2. Translates the current hardcoded prompt rules into a TemplateDefinition
- *      JSON (one per kind).
+ * Fresh tenants need active Template rows before generation can run:
+ *   1. Reads the bundled ADD, ASDD, and Test Cases templates from disk.
+ *   2. Builds matching TemplateDefinition JSON for each kind.
  *   3. Uploads the binary + definition.json to /templates/{Id}/ in the bucket.
  *   4. Inserts a `Template` row per kind with isActive=true.
  *
@@ -23,6 +21,7 @@ import { resolve } from 'node:path';
 import { UiPath } from '@uipath/uipath-typescript/core';
 import { Entities, QueryFilterOperator } from '@uipath/uipath-typescript/entities';
 import { Buckets } from '@uipath/uipath-typescript/buckets';
+import ExcelJS from 'exceljs';
 
 const ENV_PATH = resolve(process.cwd(), '.env');
 
@@ -323,42 +322,215 @@ function buildAddDefinition() {
   };
 }
 
-/* ───────── ASDD TemplateDefinition (minimal scaffold) ──────────────────── */
+/* ───────── ASDD TemplateDefinition ──────────────────────────────────────── */
 
-/**
- * ASDD's runtime path currently uses injectSectionContent (append) rather
- * than the splice/template-aware path ADD uses. We seed a minimal definition
- * so the entity row + bucket files exist; the detailed block specs will be
- * filled in when we migrate the ASDD runtime to the template-driven flow.
- */
+const ASDD_PROMPT_VERSION = '2026-04-asdd-v1-template-aligned';
+
+const ASDD_GLOBAL_RULES = `
+Apply these rules to every dynamic ASDD section:
+
+Treat the approved ADD as the source of truth. Do not contradict it.
+Design deterministic/core RPA processes as UiPath REFramework unless the ADD
+explicitly requires agent reasoning, dynamic tool selection, conversational
+interaction, multi-agent orchestration, or runtime human decisions.
+
+Use concrete UiPath terminology: Studio, Studio Web, Orchestrator, Maestro,
+Agents, Integration Service, Action Center, Queues, Assets, Storage Buckets,
+Robots, Packages, Monitoring, and Governance.
+
+Do not add agentic, Maestro, HITL, task, or coded-app design elements just
+because the document mentions SME review, sign-off, exception logging, manual
+fallback, or approval of the design document.
+
+If a design detail is missing from the ADD, state "Gap:" or "Assumption:" and
+make the smallest practical solution-architect assumption.
+`.trim();
+
+const ASDD_GROUPS = [
+  {
+    title: 'Introduction',
+    keys: [
+      ['purpose_scope', 'Purpose & Scope'],
+      ['objectives', 'Objectives'],
+      ['constraints_assumptions', 'Constraints & Assumptions'],
+    ],
+  },
+  {
+    title: 'Architecture Overview',
+    keys: [
+      ['agentic_ecosystem', 'Agentic Ecosystem'],
+      ['high_level_flow_diagram', 'High-Level Flow Diagram'],
+    ],
+  },
+  {
+    title: 'Agent Design Specification',
+    keys: [
+      ['agent_role_goals_capabilities', 'Agent Role, Goals & Capabilities'],
+      ['io_schema', 'Input/Output Schema'],
+      ['tools_integrations', 'Tools & Integrations'],
+      ['workflow_specifications', 'Workflow Specifications'],
+      ['context_knowledge_sources', 'Context & Knowledge Sources'],
+      ['hitl_escalations', 'Human-in-the-Loop & Escalations'],
+    ],
+  },
+  {
+    title: 'Model Selection & Configuration',
+    keys: [
+      ['llm_or_custom_models', 'LLM or Custom Models'],
+      ['guardrails_trust_settings', 'Guardrails & Trust Settings'],
+      ['evaluation_settings', 'Evaluation Settings'],
+    ],
+  },
+  {
+    title: 'Development & Build Process',
+    keys: [
+      ['studio_web_overview', 'Studio Web / Agent Builder Overview'],
+      ['workspace_panels_inspector', 'Workspace, Panels & Inspector'],
+      ['testing_playground_iterations', 'Testing & Playground Iterations'],
+    ],
+  },
+  {
+    title: 'Evaluation & Optimization',
+    keys: [
+      ['evaluation_sets_metrics', 'Evaluation Sets & Metrics'],
+      ['agent_scoring_optimizer', 'Agent Scoring & Optimizer'],
+      ['autopilot_suggestions_refinement', 'Autopilot Suggestions & Refinement'],
+      ['monitoring_tracing', 'Monitoring & Tracing'],
+    ],
+  },
+  {
+    title: 'Deployment Strategy',
+    keys: [
+      ['environments_orchestrator', 'Environments & Orchestrator'],
+      ['integration_maestro', 'Integration with Maestro'],
+      ['security_governance', 'Security & Governance'],
+    ],
+  },
+  {
+    title: 'Operational Management',
+    keys: [
+      ['monitoring_health', 'Monitoring & Health'],
+      ['self_healing_maintenance', 'Self-healing & Maintenance'],
+      ['versioning_updates', 'Versioning & Updates'],
+    ],
+  },
+  {
+    title: 'Compliance, Risk & Security',
+    keys: [
+      ['data_residency_governance', 'Data Residency & Governance'],
+      ['trust_layer_policies', 'Trust Layer Policies'],
+      ['escalation_human_safety_controls', 'Escalation and Human Safety Controls'],
+    ],
+  },
+  {
+    title: 'Non-functional Requirements (NFRs)',
+    keys: [
+      ['nfr_performance', 'Performance'],
+      ['nfr_scalability', 'Scalability'],
+      ['nfr_reliability', 'Reliability'],
+      ['nfr_maintainability', 'Maintainability'],
+      ['nfr_usability', 'Usability'],
+    ],
+  },
+];
+
+const ASDD_BACK_MATTER = [
+  ['references', 'References'],
+  ['appendix', 'Appendix'],
+  ['glossary', 'Glossary'],
+];
+
+function asddDynamicBlock(key, index) {
+  if (key === 'high_level_flow_diagram') {
+    return {
+      kind: 'dynamic_diagram',
+      id: `asdd_${key}`,
+      index,
+      outputKey: key,
+      diagramType: 'flowchart_lr',
+      rules:
+        'Return one fenced mermaid flowchart. Keep labels short and include only systems, UiPath components, and handoffs supported by the ADD.',
+    };
+  }
+  return {
+    kind: 'dynamic_prose',
+    id: `asdd_${key}`,
+    index,
+    outputKey: key,
+    maxChars: 2000,
+    rules:
+      'Use approved ADD facts first. Prefer concise bullets or markdown tables. Mark missing implementation detail as Gap or Assumption.',
+  };
+}
+
 function buildAsddDefinition() {
+  const sections = [];
+  for (const group of ASDD_GROUPS) {
+    sections.push({ heading: { text: group.title, level: 1 }, blocks: [] });
+    for (const [key, label] of group.keys) {
+      sections.push({
+        heading: { text: label, level: 2 },
+        blocks: [asddDynamicBlock(key, 0)],
+      });
+    }
+  }
+  for (const [key, label] of ASDD_BACK_MATTER) {
+    sections.push({
+      heading: { text: label, level: 1 },
+      blocks: [asddDynamicBlock(key, 0)],
+    });
+  }
+
   return {
     schemaVersion: 1,
-    name: 'ASDD (UiPath default v2026.04 — scaffold)',
+    name: 'ASDD (UiPath default v2026.04)',
     kind: 'asdd',
-    promptVersion: '2026-04-asdd-scaffold',
-    globalRules: ADD_GLOBAL_RULES,
-    sections: [],
+    promptVersion: ASDD_PROMPT_VERSION,
+    globalRules: ASDD_GLOBAL_RULES,
+    sections,
   };
 }
 
 /* ───────── Seed runner ──────────────────────────────────────────────────── */
+
+const TEST_CASES_PROMPT_VERSION = '2026-04-tests-v1-template-aligned';
+
+function buildTestCasesDefinition() {
+  return {
+    schemaVersion: 1,
+    name: 'Test Cases (UiPath default v2026.04)',
+    kind: 'test_cases',
+    promptVersion: TEST_CASES_PROMPT_VERSION,
+    sections: [],
+  };
+}
 
 function eq(fieldName, value) {
   return { fieldName, operator: QueryFilterOperator.Equals, value: String(value) };
 }
 
 const KIND_FILES = {
-  add: { binary: 'src/export/templates/add_template.docx', binaryName: 'template.docx', binaryMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
-  asdd: { binary: 'src/export/templates/asdd_template.dotx', binaryName: 'template.dotx', binaryMime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template' },
+  add: { binary: 'src/export/templates/add_template.docx', binaryName: 'template.docx' },
+  asdd: { binary: 'src/export/templates/asdd_template.dotx', binaryName: 'template.dotx' },
+  test_cases: { binary: 'src/export/templates/tests_template.xlsx', binaryName: 'template.xlsx' },
 };
 
 const DEFINITION_BUILDERS = {
   add: buildAddDefinition,
   asdd: buildAsddDefinition,
+  test_cases: buildTestCasesDefinition,
 };
 
-async function seedKind({ kind, sdk, entities, buckets, env }) {
+async function validateSeedBinary(kind, bytes) {
+  if (kind !== 'test_cases') return;
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(bytes);
+  if (!wb.getWorksheet('UAT Test Cases')) {
+    throw new Error('[test_cases] Bundled workbook must include a sheet named "UAT Test Cases".');
+  }
+}
+
+async function seedKind({ kind, entities, buckets, env }) {
   const templateEntityId = env.VITE_UIPATH_ENTITY_TEMPLATE_ID;
   const bucketId = Number(env.VITE_UIPATH_BUCKET_ID);
   const folderId = Number(env.VITE_UIPATH_FOLDER_ID);
@@ -384,6 +556,7 @@ async function seedKind({ kind, sdk, entities, buckets, env }) {
     throw new Error(`[${kind}] Failed to read ${fileMeta.binary}: ${err.message}`);
   }
   console.log(`[${kind}] read ${fileMeta.binary} (${bytes.length} bytes)`);
+  await validateSeedBinary(kind, bytes);
 
   const definition = DEFINITION_BUILDERS[kind]();
   const definitionJson = JSON.stringify(definition, null, 2);
@@ -436,9 +609,6 @@ async function seedKind({ kind, sdk, entities, buckets, env }) {
     throw new Error(`[${kind}] Insert failed: ${fail ? JSON.stringify(fail) : 'no detail'}`);
   }
   console.log(`[${kind}] ✓ done`);
-  // Quiet the SDK — `sdk` is captured for consistency with the auth pattern
-  // even though it isn't called directly here.
-  void sdk;
   return inserted.Id;
 }
 
@@ -473,8 +643,8 @@ async function main() {
   console.log(`Tenant: ${orgName}/${tenantName} @ ${baseUrl}`);
   console.log(`Bucket: ${env.VITE_UIPATH_BUCKET_ID}  Folder: ${env.VITE_UIPATH_FOLDER_ID}`);
 
-  for (const kind of ['add', 'asdd']) {
-    await seedKind({ kind, sdk, entities, buckets, env });
+  for (const kind of ['add', 'asdd', 'test_cases']) {
+    await seedKind({ kind, entities, buckets, env });
   }
 
   console.log('\nSeed complete.');

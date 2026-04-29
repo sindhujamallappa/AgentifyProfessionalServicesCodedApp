@@ -50,7 +50,7 @@ function useResolvedMarkdown(raw: string): string {
 // =======================================================================
 //  Phase III HITL editor — Test Cases & UAT Plan
 //
-//  Stage shape (mirrors backend/app/services/stages/test_cases.py):
+//  Stage shape:
 //
 //    {
 //      test_cases: [
@@ -261,7 +261,7 @@ export function TestCaseEditor({ stage, readOnly = false }: Props) {
     setSaving(true);
     setError(null);
     try {
-      // Cast through unknown — backend accepts any JSON dict; the API
+      // Cast through unknown — stage output accepts any JSON dict; the API
       // helper signature is `Record<string, unknown>`.
       await saveStageOutput(
         stage.id,

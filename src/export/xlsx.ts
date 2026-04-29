@@ -10,7 +10,7 @@ import testsTemplateUrl from './templates/tests_template.xlsx?url';
 import { defaultBucketContext, downloadArtifact } from '../uipath/buckets';
 import { loadActiveTemplate } from '../uipath/dataAdapter';
 
-export interface TestCaseRow {
+interface TestCaseRow {
   case_id: string;
   category: 'Functional' | 'NFR';
   source_section: string;
@@ -20,7 +20,7 @@ export interface TestCaseRow {
   expected_result: string;
 }
 
-export interface UatPlanShape {
+interface UatPlanShape {
   purpose?: string;
   in_scope?: string;
   out_of_scope?: string;
@@ -33,7 +33,7 @@ export interface UatPlanShape {
   support_team?: { role: string; responsibilities: string; name: string; contact: string }[];
 }
 
-export interface BuildTestXlsxInput {
+interface BuildTestXlsxInput {
   processName: string;
   testCases: TestCaseRow[];
   uatPlan: UatPlanShape;

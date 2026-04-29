@@ -10,7 +10,7 @@ export function confirmDeleteJob(label: string): Promise<boolean> {
     title: "Permanently delete this run?",
     label,
     bullets: [
-      "Project, stage rows, approvals, and LLM run history (Data Fabric)",
+      "Project, stage rows, artifacts, and LLM run history (Data Service)",
       "Uploaded source file, extracted screenshots, and generated drafts (Storage Bucket)",
     ],
     footnote: "This action cannot be undone.",

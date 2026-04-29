@@ -14,15 +14,11 @@ import type { StageDefinition, StageInput, StageContext, StageProgressEvent } fr
 
 export const testCasesStageDefinition: StageDefinition = {
   kind: 'test_cases',
-  label: 'Test Cases',
-  requiresApproval: true,
-  outputFormat: 'xlsx',
-  promptRef: { module: 'testCases', version: TEST_CASES_PROMPT_VERSION },
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
 
-    const addOutput = input.previousOutputs.add ?? input.previousOutputs.pdd;
-    const asddOutput = input.previousOutputs.asdd ?? input.previousOutputs.sdd;
+    const addOutput = input.previousOutputs.add;
+    const asddOutput = input.previousOutputs.asdd;
     if (!addOutput?.contentJson || !asddOutput?.contentJson) {
       throw new Error(
         'Test Cases stage requires approved ADD and ASDD on the same project.',
@@ -101,8 +97,8 @@ export const testCasesStageDefinition: StageDefinition = {
       Id: input.stageId,
       status: 'awaiting_approval',
       outputBucketPath: jsonPath,
-      ...({ contentMd: contentMd.slice(0, 9_500) } as Partial<Record<string, unknown>>),
-    } as { Id: string });
+      contentMd: contentMd.slice(0, 9_500),
+    });
 
     yield { type: 'section_completed', name: 'llm', index: 1, total: 2 };
     yield {

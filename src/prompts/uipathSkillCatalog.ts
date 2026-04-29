@@ -1,9 +1,9 @@
-export interface UiPathSkillEntry {
+interface UiPathSkillEntry {
   id: string;
   description: string;
 }
 
-export interface UiPathSkillCatalog {
+interface UiPathSkillCatalog {
   entries: UiPathSkillEntry[];
   source: 'github' | 'cache' | 'fallback';
   fetchedAt: string;
@@ -29,7 +29,7 @@ const FALLBACK_SKILLS: UiPathSkillEntry[] = [
   {
     id: 'uipath-data-fabric',
     description:
-      'Data Fabric entity and record CRUD, CSV import, file attachments, and data layer work.',
+      'Data Service entity and record CRUD, CSV import, file attachments, and data layer work.',
   },
   {
     id: 'uipath-diagnostics',

@@ -4,7 +4,7 @@ Context for AI assistants working on this repository. Read this first.
 
 ## What this app is
 
-UiPath Managed Coded App for Professional Services. Vite + React + TypeScript SPA, no backend. Drives a 4-stage Agentic AI pipeline (ADD → ASDD → Test Cases → Code Gen) by talking directly to UiPath Data Fabric Entities, Storage Buckets, and the LLM Gateway via the official `@uipath/uipath-typescript` SDK.
+UiPath Managed Coded App for Professional Services. Vite + React + TypeScript SPA, no backend. Drives a 4-stage Agentic AI pipeline (ADD → ASDD → Test Cases → Code Gen) by talking directly to UiPath Data Service entities, Storage Buckets, and the LLM Gateway via the official `@uipath/uipath-typescript` SDK.
 
 See `README.md` for the user-facing overview, env setup, and project layout.
 
@@ -13,7 +13,7 @@ See `README.md` for the user-facing overview, env setup, and project layout.
 - `npm run typecheck` is the fast feedback loop — run it after any non-trivial change. CI is `tsc --noEmit`.
 - `npm run dev` boots Vite on port 3001. Auth + entity IDs come from `.env` (see README).
 - `npm run build` runs `tsc -b && vite build`; this is what UiPath Apps deploys.
-- Probe scripts under `scripts/*.mjs` (`probe:entities`, `probe:bucket`, `probe:llm`, `probe:job <id>`, `reset:stale`) are stand-alone Node CLIs for diagnosing Data Fabric / bucket / gateway state. They use `UIPATH_SECRET` (no `VITE_` prefix) — different env var than the browser bundle.
+- Node scripts under `scripts/*.mjs` include provisioning, template seeding, probes, stale-stage reset, and tenant smoke tests. They use `UIPATH_SECRET` (no `VITE_` prefix) -- different env var than the browser bundle.
 - There is no test runner wired in for unit tests; `scripts/e2eTest.mjs` exercises the pipeline end-to-end against a real tenant.
 
 ## Style conventions
@@ -38,16 +38,17 @@ See `README.md` for the user-facing overview, env setup, and project layout.
 | Status / input-type labels | `src/ui/lib/statusLabels.ts` (`getStatusMeta`, `getInputTypeLabel`) — unify any new pill there, don't redefine inline |
 | Time formatting | `src/ui/lib/dateFormat.ts` (`formatRelativeTime`, `formatDuration`) |
 | LLM run telemetry pills | `src/ui/components/StageRunStats.tsx` (tokens · gen + tok/s · calls · wrapped); used in JobDetailPage Hero (inline copy), TestCaseEditor, StudioHandoffView |
-| Theme tokens | `src/ui/globals.css` + `src/ui/components/brand/theme.ts` |
+| Theme tokens | `src/ui/globals.css` |
 | Pipeline metadata | `src/ui/components/brand/lifecycle.ts` (single source of truth for stage labels/order) |
 
 ## Architecture quirks worth knowing up front
 
 ### Data is in UiPath, not in the app
 
-- 5 Data Fabric Entities: `Project`, `Stage`, `Artifact`, `Approval`, `LLMRun`. IDs are GUIDs; they live in `.env`. `npm run provision:entities` creates them.
-- Job-level status is **derived** from child stages by `deriveJobStatus` in `dataAdapter.ts`. There is no separate `status` field exposed at the job level — the `Project` row's `status: 'active' | 'archived'` only marks soft-delete.
-- `deleteJob` is a soft delete: it flips `Project.status` to `'archived'`. `fetchJobsFresh` queries with `[status='active']` (server-side filter via `projects.listActive()`) so archived rows never come down on the wire. Stages of archived projects are also dropped during the projectId grouping. **Don't bring back the client-side filter** — it pulled archived rows down and discarded them.
+- 5 Data Service entities: `Project`, `Stage`, `Artifact`, `LLMRun`, `Template`. IDs are GUIDs; they live in `.env`. `npm run provision:entities` creates or migrates them, including missing fields on existing entities. `npm run seed:templates` seeds active ADD, ASDD, and Test Cases defaults.
+- Job-level status is **derived** from child stages by `deriveJobStatus` in `dataAdapter.ts`. There is no separate pipeline `status` field exposed at the job level. `Project.status: 'active' | 'archived'` is only a visibility flag for existing rows; active job lists read through `projects.listActive()`.
+- `Stage.status` is limited to `pending`, `running`, `awaiting_approval`, `approved`, and `rejected`. Do not reintroduce the old `complete` status.
+- `deleteJob` is a hard purge. It first deletes bucket files under `projects/{id}/`; if storage cleanup fails, it leaves Data Service rows so the user can retry. After bucket cleanup, it deletes `LLMRun`, `Artifact`, `Stage`, and `Project` rows. If child-row cleanup fails after storage cleanup, it still deletes the project row so active lists drop the job.
 - Stage output > 10 KB goes to buckets (`MULTILINE_TEXT` caps at 10k chars). The row carries `outputBucketPath` + a `contentMd` preview; the full JSON + Markdown live at `/projects/{id}/stages/{kind}/output/`.
 - `StageOutput` carries `token_usage`, `generation_ms` (sum of `latencyMs` across LLMRun rows), and `run_count` (number of LLMRun rows). `StageDetail` carries `started_at` / `completed_at` for wrap-time calculations. `StageRunStats` reads all of these.
 
@@ -99,7 +100,7 @@ If a screenshot doesn't render, check: (a) the markdown reaching Streamdown stil
 
 ### Routes are lazy
 
-`App.tsx` uses `React.lazy` for all three routes. The home page no longer pulls in CodeMirror, react-md-editor, streamdown, docx, exceljs, or jszip. If you add a new route that uses heavy deps, lazy-load it the same way.
+`App.tsx` uses `React.lazy` for the route modules. The home page no longer pulls in CodeMirror, streamdown, docx, exceljs, or jszip. If you add a new route that uses heavy deps, lazy-load it the same way.
 
 The detail page also lazy-loads its heavy editors (`DocumentEditor`, `TestCaseEditor`, `CompletedDraftView`, `ImageGallery`) so they only download when an approved/review-ready stage actually has output to render. Keep the streaming-preview path eager — it's what users see during a run.
 
@@ -118,6 +119,7 @@ Every page has the same shape: non-blocking banner with retry above the workspac
 ## What NOT to do
 
 - Don't introduce a backend / `/api/` server. The reference app this was forked from had one; this version goes direct-to-UiPath.
+- Don't reintroduce `AgentifyApproval`, `provision:fields`, `scripts/addEntityFields.mjs`, old `pdd`/`sdd` stage aliases, or the legacy `complete` stage status. Those were intentionally removed during cleanup.
 - Don't add a second polling loop alongside `subscribeJobEvents`. The detail page used to have two parallel polls (3 s `refreshJob` + 4 s `subscribeJobEvents`); they've been merged. Adding a third undoes that.
 - Don't change `getJob` / `getStage` to bypass the cache without thinking — polling loops rely on the cache to dedupe across components.
 - Don't store stage output (>10 KB) on the entity row. Buckets are the destination; the row points at them.

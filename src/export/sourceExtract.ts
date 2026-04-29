@@ -5,12 +5,12 @@
  * initial bundle stays small.
  */
 
-export interface ExtractOptions {
+interface ExtractOptions {
   /** Hard cap so we don't blow the LLM context. Defaults to 60k chars. */
   maxChars?: number;
 }
 
-export interface ExtractedImage {
+interface ExtractedImage {
   /** raw image bytes */
   data: Uint8Array;
   /** mime type — image/png, image/jpeg, etc. */
@@ -21,7 +21,7 @@ export interface ExtractedImage {
   index: number;
 }
 
-export interface ExtractResult {
+interface ExtractResult {
   text: string;
   truncated: boolean;
   extractor: 'docx' | 'pdf' | 'text' | 'unsupported';

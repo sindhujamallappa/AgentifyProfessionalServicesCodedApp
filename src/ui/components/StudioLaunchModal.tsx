@@ -2,29 +2,27 @@
 import { useEffect, useRef, useState } from "react";
 
 // =======================================================================
-//  StudioLaunchModal — shown while POST /open-in-studio is in flight.
+//  StudioLaunchModal - shown while a Studio handoff action is in flight.
 //
-//  The backend endpoint is synchronous (one request, one response), so
-//  there is no real progress stream to hook into. Instead the modal
-//  drives a 4-phase stepper on timed client-side budgets that roughly
-//  match observed backend timing:
+//  There is no real progress stream to hook into, so the modal drives a
+//  4-phase stepper on timed client-side budgets that roughly match the
+//  observed launch and bundle-build timing:
 //
 //      ~0.8 s   Scaffold project.json + Main.xaml
 //      ~3.0 s   Build ADD.docx + ASDD.docx and drop into the project
 //      ~4.0 s   Launch Studio (uip rpa start-studio)
 //      ~1.0 s   Open project (uip rpa open-project)
 //
-//  If the POST resolves before the final step's budget has elapsed we
-//  skip straight to the completion state. If the POST is slower we sit
-//  on the final step's pulse animation until the promise lands. Either
-//  way the user sees "something is happening" rather than a dead button.
+//  If the action resolves before the final step's budget has elapsed we
+//  skip straight to the completion state. If it is slower we sit on the
+//  final step's pulse animation until the result lands.
 //
 //  Auto-closes ~400 ms after a successful result so the green check is
 //  visible long enough to register. On error the modal stays open with
-//  the backend's hint plus Close / Retry buttons.
+//  the returned hint plus Close / Retry buttons.
 // =======================================================================
 
-export type StudioResult = {
+type StudioResult = {
   status: "ok" | "error" | "missing_cli";
   hint: string;
   project_dir?: string;
@@ -36,7 +34,7 @@ export type Phase = {
   ms: number;
 };
 
-export type BannerTitles = {
+type BannerTitles = {
   launching: string;
   success: string;
   error: string;
@@ -46,7 +44,7 @@ export type BannerTitles = {
 
 type Props = {
   open: boolean;
-  /** Final backend result, or null while the POST is still in flight. */
+  /** Final action result, or null while the handoff is still in flight. */
   result: StudioResult | null;
   onClose: () => void;
   onRetry: () => void;
@@ -194,7 +192,7 @@ export function StudioLaunchModal({
         }
       `}</style>
       <div className="flex items-start gap-4 px-5 py-4 relative">
-        {/* Dismiss — visible once the backend has returned so users can
+        {/* Dismiss - visible once the action has returned so users can
             clear the banner after Studio opens. Hidden mid-launch so
             the user can't close the feedback while we're still working. */}
         {result && !isError && (

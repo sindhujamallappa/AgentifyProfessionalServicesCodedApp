@@ -15,30 +15,29 @@
 import { loadConfig } from '../config';
 import { getAuthToken, getBaseUrl, getOrgTenantPath } from './client';
 
-export type LlmRole = 'system' | 'user' | 'assistant';
+type LlmRole = 'system' | 'user' | 'assistant';
 
-export interface LlmTextBlock {
+interface LlmTextBlock {
   type: 'text';
   text: string;
   cache_control?: { type: 'ephemeral' };
 }
 
-export interface LlmMessage {
+interface LlmMessage {
   role: LlmRole;
   content: string | LlmTextBlock[];
 }
 
-export interface LlmCompletionRequest {
+interface LlmCompletionRequest {
   model?: string;
   messages: LlmMessage[];
   temperature?: number;
   maxTokens?: number;
-  stream?: boolean;
   folderId?: number;
   signal?: AbortSignal;
 }
 
-export interface LlmUsage {
+interface LlmUsage {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens?: number;
@@ -49,12 +48,6 @@ export interface LlmCompletionResult {
   text: string;
   usage: LlmUsage;
   latencyMs: number;
-}
-
-export interface LlmStreamChunk {
-  delta: string;
-  done: boolean;
-  usage?: LlmUsage;
 }
 
 const NORMALIZED_API_VERSION = '2024-08-01-preview';
@@ -160,7 +153,7 @@ function buildBody(req: LlmCompletionRequest, model: string): Record<string, unk
   return body;
 }
 
-export interface RetryOptions {
+interface RetryOptions {
   attempts?: number;
   baseBackoffMs?: number;
   onRetry?: (info: { attempt: number; total: number; reason: string }) => void;
@@ -221,8 +214,8 @@ async function singleChatComplete(req: LlmCompletionRequest): Promise<LlmComplet
 
 /**
  * Performs a chat completion with up to N retries on transient transport
- * errors or upstream-timeout (HTTP 500 "HttpClient.Timeout"). Mirrors the
- * backend retry helper. Non-transient 4xx/5xx errors are raised immediately.
+ * errors or upstream-timeout (HTTP 500 "HttpClient.Timeout"). Non-transient
+ * 4xx/5xx errors are raised immediately.
  */
 export async function chatComplete(
   req: LlmCompletionRequest,
@@ -260,59 +253,4 @@ export async function chatComplete(
     }
   }
   throw lastErr;
-}
-
-export async function* chatStream(req: LlmCompletionRequest): AsyncIterable<LlmStreamChunk> {
-  // Streaming uses the same endpoint but toggles X-UIPATH-STREAMING-ENABLED.
-  const { llm } = loadConfig();
-  const model = req.model ?? llm.defaultModel;
-  const url = await buildUrl();
-  const headers = await buildHeaders(model, req.folderId);
-  headers['X-UIPATH-STREAMING-ENABLED'] = 'true';
-  headers.Accept = 'text/event-stream';
-  const body = buildBody(req, model);
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    ...(req.signal ? { signal: req.signal } : {}),
-  });
-  if (!res.ok || !res.body) {
-    throw new Error(`LLM Gateway stream ${res.status}: ${res.ok ? 'no body' : await res.text()}`);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let nlIdx;
-    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, nlIdx).trim();
-      buffer = buffer.slice(nlIdx + 1);
-      if (!line || !line.startsWith('data:')) continue;
-      const payload = line.slice(5).trim();
-      if (payload === '[DONE]') {
-        yield { delta: '', done: true };
-        return;
-      }
-      try {
-        const evt = JSON.parse(payload) as {
-          choices?: { delta?: { content?: string } }[];
-          delta?: { text?: string };
-          usage?: unknown;
-        };
-        const delta = evt.choices?.[0]?.delta?.content ?? evt.delta?.text ?? '';
-        if (delta) yield { delta, done: false };
-        if (evt.usage) yield { delta: '', done: false, usage: readUsage(evt.usage) };
-      } catch {
-        /* ignore malformed frames */
-      }
-    }
-  }
-  yield { delta: '', done: true };
 }

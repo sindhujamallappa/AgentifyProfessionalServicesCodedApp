@@ -16,7 +16,7 @@ import { formatRelativeTime, formatDuration } from "@/lib/dateFormat";
 //  whole journey at a glance. Hovering a card (250 ms delay) reveals
 //  a floating popover with per-stage status + timing.
 //
-//  Status is derived from the backend; users still click into a job
+//  Status is derived from stage rows; users still click into a job
 //  to approve/restart, so this is a visualization — no drag-and-drop.
 // =======================================================================
 
@@ -59,9 +59,9 @@ const PER_COLUMN_VISIBLE_LIMIT = 100;
 function currentStageKind(job: Job): string {
   const sorted = [...job.stages].sort((a, b) => a.order - b.order);
   const active = sorted.find((s) => s.status !== "approved");
-  if (active) return normalizeStageKind(active.kind);
+  if (active) return active.kind;
   const last = sorted[sorted.length - 1];
-  return normalizeStageKind(last?.kind) ?? COLUMN_ORDER[0];
+  return last?.kind ?? COLUMN_ORDER[0];
 }
 
 type Props = {
@@ -304,9 +304,9 @@ function KanbanCard({
   const handleEnter = () => {
     if (ref.current) onHover(ref.current.getBoundingClientRect());
   };
-  const title = job.project_name || job.source_filename || job.source_url || `#${job.id.slice(0, 8)}`;
+  const title = job.project_name || job.source_filename || `#${job.id.slice(0, 8)}`;
   const subtitle = job.project_name
-    ? job.source_filename || job.source_url || `#${job.id.slice(0, 8)}`
+    ? job.source_filename || `#${job.id.slice(0, 8)}`
     : `#${job.id.slice(0, 8)}`;
 
   // Shimmer the card when *this* job is awaiting review — orthogonal to
@@ -348,7 +348,7 @@ function KanbanCard({
 
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
           {LIFECYCLE_STAGES.map((ls) => {
-            const stage = job.stages.find((s) => normalizeStageKind(s.kind) === ls.kind);
+            const stage = job.stages.find((s) => s.kind === ls.kind);
             return (
               <StagePill
                 key={ls.kind}
@@ -560,11 +560,11 @@ function HoverDetail({
       {/* Header — full metadata the card doesn't have room for. */}
       <div className="pb-2 border-b border-uipath-line">
         <div className="text-sm font-semibold text-uipath-ink truncate">
-          {job.project_name || job.source_filename || job.source_url || "Untitled run"}
+          {job.project_name || job.source_filename || "Untitled run"}
         </div>
-        {(job.source_filename || job.source_url) && job.project_name && (
+        {job.source_filename && job.project_name && (
           <div className="text-[11px] text-uipath-muted truncate mt-0.5">
-            {job.source_filename || job.source_url}
+            {job.source_filename}
           </div>
         )}
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-uipath-muted">
@@ -586,7 +586,7 @@ function HoverDetail({
           No pill icons here; status is already visible on the card. */}
       <ul className="mt-2 space-y-1.5">
         {LIFECYCLE_STAGES.map((ls) => {
-          const stage = job.stages.find((s) => normalizeStageKind(s.kind) === ls.kind);
+          const stage = job.stages.find((s) => s.kind === ls.kind);
           const status: StageStatus = stage?.status ?? "pending";
           return (
             <li
@@ -643,17 +643,11 @@ function EmptyColumn({ kind }: { kind: string }) {
 // ---------- Helpers ---------------------------------------------------
 
 function shortLabel(kind: string): string {
-  if (kind === "add" || kind === "pdd") return "ADD";
-  if (kind === "asdd" || kind === "sdd") return "ASDD";
+  if (kind === "add") return "ADD";
+  if (kind === "asdd") return "ASDD";
   if (kind === "test_cases") return "Test";
   if (kind === "code_gen") return "Code";
   return kind;
-}
-
-function normalizeStageKind(kind: string | undefined): string {
-  if (kind === "pdd" || kind === "add") return "add";
-  if (kind === "sdd" || kind === "asdd") return "asdd";
-  return kind ?? "add";
 }
 
 function stageDetailLabel(stage: StageSummary | undefined, status: StageStatus): string {

@@ -59,7 +59,7 @@ export default function JobsPage() {
 
   async function handleDelete(jobId: string) {
     const job = jobs?.find((j) => j.id === jobId);
-    const label = job?.project_name || job?.source_filename || job?.source_url || jobId.slice(0, 8);
+    const label = job?.project_name || job?.source_filename || jobId.slice(0, 8);
     if (!(await confirmDeleteJob(label))) {
       return;
     }
@@ -223,7 +223,7 @@ export default function JobsPage() {
     for (const j of visibleJobs) {
       m.set(
         j.id,
-        `${j.project_name || ""} ${j.source_filename || ""} ${j.source_url || ""} ${j.input_type}`.toLowerCase(),
+        `${j.project_name || ""} ${j.source_filename || ""} ${j.input_type}`.toLowerCase(),
       );
     }
     return m;
@@ -459,7 +459,7 @@ function JobListRow({
   onSelect: () => void;
 }) {
   const meta = getStatusMeta(job.status);
-  const title = job.project_name || job.source_filename || job.source_url || "(no source)";
+  const title = job.project_name || job.source_filename || "(no source)";
   const progress = useMemo(() => {
     const total = job.stages.length || 1;
     const done = job.stages.filter(
@@ -603,7 +603,7 @@ function JobDetailPane({
   }
 
   const meta = getStatusMeta(job.status);
-  const title = job.project_name || job.source_filename || job.source_url || "(no source)";
+  const title = job.project_name || job.source_filename || "(no source)";
 
   return (
     <div className="overflow-hidden rounded-lg border border-line2 bg-surface shadow-card">
@@ -841,7 +841,7 @@ function StatCard({
 
 function JobCard({ job }: { job: Job }) {
   const meta = getStatusMeta(job.status);
-  const title = job.project_name || job.source_filename || job.source_url || "(no source)";
+  const title = job.project_name || job.source_filename || "(no source)";
   return (
     <Link
       to={`/jobs/${job.id}`}

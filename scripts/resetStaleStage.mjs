@@ -1,7 +1,7 @@
 /**
  * Reset a stage that's stuck in "running" to "pending" so it can be
  * re-run from the UI. Use when the browser tab was closed/refreshed
- * mid-run and Data Fabric was left with an orphaned row.
+ * mid-run and Data Service was left with an orphaned row.
  *
  * Usage: node scripts/resetStaleStage.mjs <stageId>
  *        node scripts/resetStaleStage.mjs --all          (resets every running stage)

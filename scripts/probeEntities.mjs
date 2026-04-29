@@ -1,5 +1,5 @@
 /**
- * Read-only sanity probe for the five Agentify entities.
+ * Read-only sanity probe for the Agentify entities.
  * Calls getAllRecords on each populated VITE_UIPATH_ENTITY_*_ID and prints the row count.
  *
  * Run:
@@ -16,8 +16,8 @@ const TARGETS = [
   { label: 'AgentifyProject',  envKey: 'VITE_UIPATH_ENTITY_PROJECT_ID' },
   { label: 'AgentifyStage',    envKey: 'VITE_UIPATH_ENTITY_STAGE_ID' },
   { label: 'AgentifyArtifact', envKey: 'VITE_UIPATH_ENTITY_ARTIFACT_ID' },
-  { label: 'AgentifyApproval', envKey: 'VITE_UIPATH_ENTITY_APPROVAL_ID' },
   { label: 'AgentifyLLMRun',   envKey: 'VITE_UIPATH_ENTITY_LLMRUN_ID' },
+  { label: 'AgentifyTemplate', envKey: 'VITE_UIPATH_ENTITY_TEMPLATE_ID' },
 ];
 
 function parseEnvFile(path) {

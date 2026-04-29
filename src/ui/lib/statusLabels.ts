@@ -1,6 +1,6 @@
 import type { Job } from "@/lib/api";
 
-export type StatusMeta = {
+type StatusMeta = {
   label: string;
   chip: string;
   dot: string;
@@ -64,7 +64,6 @@ const INPUT_TYPE_LABELS: Record<Job["input_type"], string> = {
   pdd_doc: "BRD/SOP Document",
   video: "Video Recording",
   transcript: "Transcript",
-  meeting_url: "Meeting URL",
 };
 
 export function getInputTypeLabel(type: Job["input_type"]): string {

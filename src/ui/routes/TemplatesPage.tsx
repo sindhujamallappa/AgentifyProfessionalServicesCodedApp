@@ -122,7 +122,7 @@ export default function TemplatesPage() {
       title: 'Permanently delete this template?',
       label: row?.name,
       bullets: [
-        'Entity row removed from Data Fabric.',
+        'Entity row removed from Data Service.',
         'Both bucket files (template binary + definition.json) deleted.',
         'Any saved per-block edits and overrides are lost.',
       ],

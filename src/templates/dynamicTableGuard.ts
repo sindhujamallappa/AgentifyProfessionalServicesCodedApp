@@ -1,6 +1,6 @@
 import type { DynamicTableBlockSpec } from './types';
 
-export interface DynamicTableGuardResult {
+interface DynamicTableGuardResult {
   markdown: string;
   changed: boolean;
   reason?: string;

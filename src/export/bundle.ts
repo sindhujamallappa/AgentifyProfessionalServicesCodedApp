@@ -12,15 +12,15 @@ import { getJob, getStage } from '../uipath/dataAdapter';
 import { ADD_SECTIONS } from '../prompts/add';
 import { ASDD_SECTIONS } from '../prompts/asdd';
 
-export async function buildCodeGenBundle(
+async function buildCodeGenBundle(
   projectName: string,
   jobId: string,
 ): Promise<Blob> {
   const zip = new JSZip();
   const job = await getJob(jobId);
 
-  const addStage = job.stages.find((s) => s.kind === 'add' || s.kind === 'pdd');
-  const asddStage = job.stages.find((s) => s.kind === 'asdd' || s.kind === 'sdd');
+  const addStage = job.stages.find((s) => s.kind === 'add');
+  const asddStage = job.stages.find((s) => s.kind === 'asdd');
   const testsStage = job.stages.find((s) => s.kind === 'test_cases');
   const codeGenStage = job.stages.find((s) => s.kind === 'code_gen');
 

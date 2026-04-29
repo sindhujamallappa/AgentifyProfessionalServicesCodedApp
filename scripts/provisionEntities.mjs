@@ -1,12 +1,12 @@
 /**
- * Data Fabric entity provisioning for Agentify Professional Services.
+ * Data Service entity provisioning for Agentify Professional Services.
  *
- * Creates five entities in the UiPath tenant configured in `.env` and writes
- * the generated IDs back into the same `.env` file. Idempotent — if an
- * entity ID is already set in `.env`, that entity is skipped.
+ * Creates or migrates five entities in the UiPath tenant configured in `.env`.
+ * If an entity ID is empty, the entity is created and the generated ID is
+ * written back into `.env`; if an ID is already set, missing fields are added.
  *
  * Prereqs:
- *   - `.env` populated with VITE_UIPATH_BASE_URL / ORG_NAME / TENANT_NAME / FOLDER_ID.
+ *   - `.env` populated with VITE_UIPATH_BASE_URL / ORG_NAME / TENANT_NAME.
  *   - `UIPATH_SECRET` (a Personal Access Token, NOT prefixed with VITE_)
  *     in `.env` so Node can authenticate without a browser redirect. Generate
  *     one in Automation Cloud → Admin → Personal Access Tokens with scopes:
@@ -46,6 +46,10 @@ const SCHEMAS = [
       { fieldName: 'status', type: STR, isRequired: true, defaultValue: 'active' },
       { fieldName: 'currentStageKind', type: STR, isRequired: true, defaultValue: 'add' },
       { fieldName: 'createdAt', type: DT, isRequired: true },
+      { fieldName: 'inputType', type: STR },
+      { fieldName: 'sourceFilename', type: STR },
+      { fieldName: 'updatedAt', type: DT },
+      { fieldName: 'errorDesc', type: MLT },
     ],
   },
   {
@@ -61,6 +65,11 @@ const SCHEMAS = [
       { fieldName: 'outputBucketPath', type: STR },
       { fieldName: 'startedAt', type: DT },
       { fieldName: 'completedAt', type: DT },
+      { fieldName: 'contentMd', type: MLT },
+      { fieldName: 'contentJson', type: MLT },
+      { fieldName: 'version', type: INT, isRequired: true, defaultValue: '1' },
+      { fieldName: 'approvedAt', type: DT },
+      { fieldName: 'errorDesc', type: MLT },
     ],
   },
   {
@@ -75,20 +84,6 @@ const SCHEMAS = [
       { fieldName: 'bucketPath', type: STR, isRequired: true },
       { fieldName: 'mimeType', type: STR, isRequired: true },
       { fieldName: 'sizeBytes', type: BIGINT, isRequired: true, defaultValue: '0' },
-    ],
-  },
-  {
-    envKey: 'VITE_UIPATH_ENTITY_APPROVAL_ID',
-    name: 'AgentifyApproval',
-    displayName: 'Agentify Approval',
-    description: 'Human-in-the-loop approval record tied to an Action Center App Task.',
-    fields: [
-      { fieldName: 'stageId', type: STR, isRequired: true },
-      { fieldName: 'taskId', type: BIGINT, isRequired: true },
-      { fieldName: 'decision', type: STR, isRequired: true, defaultValue: 'pending' },
-      { fieldName: 'reviewerEmail', type: STR },
-      { fieldName: 'comments', type: MLT },
-      { fieldName: 'decidedAt', type: DT },
     ],
   },
   {
@@ -164,6 +159,36 @@ function writeBackEnv(path, updates) {
   writeFileSync(path, patched.join('\n'));
 }
 
+async function readExistingFieldNames(entities, entityId) {
+  const got = await entities.getById(entityId);
+  const fields = got.fields ?? [];
+  return new Set(fields.map((f) => f.name ?? f.fieldName).filter(Boolean));
+}
+
+async function addMissingFields(entities, schema, entityId) {
+  const existingNames = await readExistingFieldNames(entities, entityId);
+  const missing = schema.fields.filter((f) => !existingNames.has(f.fieldName));
+  if (missing.length === 0) {
+    console.log(`[ok]     ${schema.name} — all fields already present (${entityId})`);
+    return true;
+  }
+
+  console.log(`[migrate] ${schema.name} — adding ${missing.length} missing field(s) (${entityId})`);
+  let ok = true;
+  for (const field of missing) {
+    process.stdout.write(`         + ${field.fieldName} (${field.type}) … `);
+    try {
+      await entities.updateById(entityId, { addFields: [field] });
+      console.log('ok');
+    } catch (err) {
+      ok = false;
+      console.log('failed');
+      console.log(`           ${err?.type ?? 'Error'}: ${err?.message ?? err}`);
+    }
+  }
+  return ok;
+}
+
 async function main() {
   const env = parseEnvFile(ENV_PATH);
   const baseUrl = env.VITE_UIPATH_BASE_URL;
@@ -202,10 +227,18 @@ async function main() {
   console.log(`Tenant: ${orgName}/${tenantName} @ ${baseUrl}`);
 
   const updates = {};
+  let failedAny = false;
   for (const schema of SCHEMAS) {
     const existing = env[schema.envKey];
     if (existing && existing.length > 0) {
-      console.log(`[skip]   ${schema.name} — already provisioned (${existing})`);
+      try {
+        const ok = await addMissingFields(entities, schema, existing);
+        failedAny ||= !ok;
+      } catch (err) {
+        failedAny = true;
+        console.log(`[failed] ${schema.name} — could not read or migrate schema (${existing})`);
+        console.log(`         ${err?.type ?? 'Error'}: ${err?.message ?? err}`);
+      }
       continue;
     }
     process.stdout.write(`[create] ${schema.name} … `);
@@ -229,6 +262,13 @@ async function main() {
     console.log(`\nWrote ${Object.keys(updates).length} entity ID(s) back to .env`);
   } else {
     console.log('\nNo new entities created — all IDs were already present in .env');
+  }
+
+  if (failedAny) {
+    console.log(
+      '\nSome schema migrations failed. Check PAT scopes and rerun `npm run provision:entities`.',
+    );
+    process.exit(1);
   }
 }
 

@@ -30,7 +30,6 @@ interface ImportMetaEnv {
   readonly VITE_UIPATH_ENTITY_PROJECT_ID?: string;
   readonly VITE_UIPATH_ENTITY_STAGE_ID?: string;
   readonly VITE_UIPATH_ENTITY_ARTIFACT_ID?: string;
-  readonly VITE_UIPATH_ENTITY_APPROVAL_ID?: string;
   readonly VITE_UIPATH_ENTITY_LLMRUN_ID?: string;
   readonly VITE_UIPATH_LLM_BASE_URL?: string;
   readonly VITE_UIPATH_LLM_ORG_NAME?: string;

@@ -5,7 +5,7 @@
  *   1. The active ADD template's `definition.json` (what outputKeys we EXPECT)
  *   2. The latest project's `content.json` from the bucket (what the LLM
  *      actually wrote)
- *   3. The LLMRun rows for that project's pdd stage (telemetry)
+ *   3. The LLMRun rows for that project's ADD stage (telemetry)
  *
  * Usage:
  *   node scripts/diagnoseTemplateBinding.mjs               # latest project
@@ -129,32 +129,27 @@ async function main() {
   console.log(`  Created:   ${projectRow.createdAt}`);
 
   /* 3. The ADD stage's content.json */
-  let stageRes = await entities.queryRecordsById(stageEntityId, {
+  const stageRes = await entities.queryRecordsById(stageEntityId, {
     filterGroup: { queryFilters: [eq('projectId', projectRow.Id), eq('kind', 'add')] },
   });
-  if ((stageRes.items?.length ?? 0) === 0) {
-    stageRes = await entities.queryRecordsById(stageEntityId, {
-      filterGroup: { queryFilters: [eq('projectId', projectRow.Id), eq('kind', 'pdd')] },
-    });
-  }
-  const pddStage = stageRes.items?.[0];
-  if (!pddStage) {
+  const addStage = stageRes.items?.[0];
+  if (!addStage) {
     console.log('  No ADD stage on this project — has the ADD run completed?');
     return;
   }
   console.log(`\n=== ADD stage ===`);
-  console.log(`  Id:        ${pddStage.Id}`);
-  console.log(`  Status:    ${pddStage.status}`);
-  console.log(`  Output:    ${pddStage.outputBucketPath}`);
+  console.log(`  Id:        ${addStage.Id}`);
+  console.log(`  Status:    ${addStage.status}`);
+  console.log(`  Output:    ${addStage.outputBucketPath}`);
 
-  if (!pddStage.outputBucketPath) {
+  if (!addStage.outputBucketPath) {
     console.log('  No outputBucketPath — the LLM call probably failed before persisting.');
     return;
   }
 
   let contentJson;
   try {
-    const raw = await downloadText(buckets, bucketId, folderId, pddStage.outputBucketPath);
+    const raw = await downloadText(buckets, bucketId, folderId, addStage.outputBucketPath);
     contentJson = JSON.parse(raw);
   } catch (err) {
     console.log(`  ✗ Failed to load content.json: ${err.message}`);
@@ -199,7 +194,7 @@ async function main() {
   /* 5. LLMRun summary */
   if (llmRunEntityId) {
     const runs = await entities.queryRecordsById(llmRunEntityId, {
-      filterGroup: { queryFilters: [eq('stageId', pddStage.Id)] },
+      filterGroup: { queryFilters: [eq('stageId', addStage.Id)] },
     });
     const runItems = runs.items ?? [];
     console.log(`\n=== LLM runs for this stage (${runItems.length}) ===`);

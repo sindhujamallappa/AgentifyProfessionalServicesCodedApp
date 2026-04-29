@@ -46,7 +46,7 @@ export function RecentJobsStrip({ jobs: allJobs }: { jobs: Job[] | null }) {
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {jobs.map((j) => {
         const meta = getStatusMeta(j.status);
-        const title = j.project_name || j.source_filename || j.source_url || "(no source)";
+        const title = j.project_name || j.source_filename || "(no source)";
         const currentStage =
           j.stages.find((s) => s.status !== "approved") ??
           j.stages[j.stages.length - 1];

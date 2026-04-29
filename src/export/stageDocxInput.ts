@@ -8,25 +8,25 @@ type StageDocxSource = {
   } | null;
 };
 
-export function documentTitleForKind(kind: string): string {
-  if (kind === 'add' || kind === 'pdd') return 'Agent Design Document (ADD)';
-  if (kind === 'asdd' || kind === 'sdd') return 'Agentic Solution Design Document (ASDD)';
+function documentTitleForKind(kind: string): string {
+  if (kind === 'add') return 'Agent Design Document (ADD)';
+  if (kind === 'asdd') return 'Agentic Solution Design Document (ASDD)';
   if (kind === 'test_cases') return 'Test Cases & UAT Plan';
   if (kind === 'code_gen') return 'Build Automation Briefing';
   return 'Agentify Deliverable';
 }
 
 export function docFilenameForKind(kind: string): string {
-  if (kind === 'add' || kind === 'pdd') return 'ADD';
-  if (kind === 'asdd' || kind === 'sdd') return 'ASDD';
+  if (kind === 'add') return 'ADD';
+  if (kind === 'asdd') return 'ASDD';
   if (kind === 'test_cases') return 'TestCases';
   if (kind === 'code_gen') return 'Briefing';
   return 'Deliverable';
 }
 
-export function templateKindForStageKind(kind: string): DocxTemplateKind {
-  if (kind === 'add' || kind === 'pdd') return 'add';
-  if (kind === 'asdd' || kind === 'sdd') return 'asdd';
+function templateKindForStageKind(kind: string): DocxTemplateKind {
+  if (kind === 'add') return 'add';
+  if (kind === 'asdd') return 'asdd';
   return 'generic';
 }
 
@@ -39,15 +39,11 @@ export function processNameFromDocumentTitle(title: string | undefined): string 
   return trimmed.slice(0, idx).trim() || undefined;
 }
 
-export function safeDocxFilename(label: string, kind: string): string {
-  return `${safeFileLabel(label)}-${docFilenameForKind(kind)}.docx`;
-}
-
 export function safeFileLabel(label: string): string {
   return label.replace(/[^\w\-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'Project';
 }
 
-export function contentToDocxSections(
+function contentToDocxSections(
   content: Record<string, unknown>,
   orderedKeys?: readonly string[],
 ): DocxSectionInput[] {
@@ -73,7 +69,7 @@ export function contentToDocxSections(
     }));
 }
 
-export function stageToDocxSections(stage: StageDocxSource): DocxSectionInput[] {
+function stageToDocxSections(stage: StageDocxSource): DocxSectionInput[] {
   const json = stage.output?.content_json ?? {};
   const entries = contentToDocxSections(json);
   if (entries.length > 0) return entries;

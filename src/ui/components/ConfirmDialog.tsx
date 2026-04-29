@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 //   2. requestConfirm(req)   — imperative API used by callers; returns a
 //      Promise<boolean> that resolves with the user's choice.
 
-export type ConfirmRequest = {
+type ConfirmRequest = {
   title: string;
   label?: string;
   bullets?: string[];

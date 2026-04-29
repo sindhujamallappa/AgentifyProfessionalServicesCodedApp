@@ -28,13 +28,6 @@ const MAX_PROMPT_CHARS = MAX_SOURCE_CHARS;
 
 export const addStageDefinition: StageDefinition = {
   kind: 'add',
-  label: 'ADD',
-  requiresApproval: true,
-  outputFormat: 'docx',
-  // Filled in lazily from the active template's promptVersion. The static
-  // value here is a fallback only used if telemetry inspects this before the
-  // first run loads a definition (rare).
-  promptRef: { module: 'add', version: 'template-driven' },
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
     yield { type: 'section_started', name: 'source', index: 0, total: 2 };
@@ -212,7 +205,7 @@ export const addStageDefinition: StageDefinition = {
       `[add] merged: filledKeys=${filledKeys}/${allKeys.length}  mdLen=${contentMd.length}  jsonLen=${contentJsonStr.length}  chunks=${completions.length}  tokens=in${totalIn}/out${totalOut}  ${totalMs}ms`,
     );
 
-    // Data Fabric MULTILINE_TEXT fields are capped at 10,000 chars. Park the
+    // Data Service MULTILINE_TEXT fields are capped at 10,000 chars. Park the
     // full JSON + markdown in the Storage Bucket and keep only a lightweight
     // reference (+ a head preview) on the Stage row.
     const mdPath = stageContentMdPath(input.projectId, 'add');
@@ -236,10 +229,8 @@ export const addStageDefinition: StageDefinition = {
       Id: input.stageId,
       status: 'awaiting_approval',
       outputBucketPath: jsonPath,
-      ...({
-        contentMd: preview,
-      } as Partial<Record<string, unknown>>),
-    } as { Id: string });
+      contentMd: preview,
+    });
     console.log(`[add] stage update persisted; json=${jsonPath} md=${mdPath}`);
 
     yield { type: 'section_completed', name: 'llm', index: 1, total: 2 };
@@ -518,8 +509,7 @@ function stripImageReferences(markdown: string): string {
 
 // Keys the LLM is allowed to return as empty string ("") to signal "this
 // section does not apply to the process" — their sections are dropped from
-// the rendered markdown so the Word exporter auto-renumbers. Mirrors the
-// backend's DROP_WHEN_EMPTY set.
+// the rendered markdown so the Word exporter auto-renumbers.
 const DROP_WHEN_EMPTY: ReadonlySet<string> = new Set(['ixp_taxonomy']);
 
 /**

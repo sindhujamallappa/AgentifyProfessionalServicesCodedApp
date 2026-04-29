@@ -56,14 +56,10 @@ ASDD writing rules:
 
 export const asddStageDefinition: StageDefinition = {
   kind: 'asdd',
-  label: 'ASDD',
-  requiresApproval: true,
-  outputFormat: 'docx',
-  promptRef: { module: 'asdd', version: 'template-driven' },
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
 
-    const addOutput = input.previousOutputs.add ?? input.previousOutputs.pdd;
+    const addOutput = input.previousOutputs.add;
     if (!addOutput?.contentJson) {
       throw new Error('ASDD stage requires an approved ADD on the same project.');
     }
@@ -204,8 +200,8 @@ export const asddStageDefinition: StageDefinition = {
       Id: input.stageId,
       status: 'awaiting_approval',
       outputBucketPath: jsonPath,
-      ...({ contentMd: contentMd.slice(0, 9_500) } as Partial<Record<string, unknown>>),
-    } as { Id: string });
+      contentMd: contentMd.slice(0, 9_500),
+    });
     console.log(`[asdd] stage update persisted; json=${jsonPath} md=${mdPath}`);
 
     yield { type: 'section_completed', name: 'llm', index: 1, total: 2 };

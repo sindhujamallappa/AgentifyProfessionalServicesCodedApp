@@ -32,7 +32,7 @@ export interface DynamicBlockHandle {
   section: SectionSpec;
 }
 
-export interface BuildSystemPromptOpts {
+interface BuildSystemPromptOpts {
   /** Project name to use literally throughout the doc. */
   projectName?: string;
   /** Screenshot URLs + captions extracted from the source. */
@@ -70,7 +70,7 @@ export function enumerateDynamicBlocks(
   return out;
 }
 
-export function isDynamicBlock(block: BlockSpec): block is DynamicBlock {
+function isDynamicBlock(block: BlockSpec): block is DynamicBlock {
   return block.kind !== 'static';
 }
 
@@ -122,7 +122,7 @@ export function buildSystemPromptFromDefinition(
     .join('\n\n');
 }
 
-export interface BuildUserPromptOpts {
+interface BuildUserPromptOpts {
   sourceExcerpt: string;
   /** Truncate source to this length (default 12,000 chars). */
   maxSourceChars?: number;

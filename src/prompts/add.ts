@@ -33,5 +33,3 @@ export const ADD_SECTIONS: readonly { key: string; label: string }[] = [
   { key: 'risk_mitigation', label: 'Risk Mitigation & Change Management Considerations' },
   { key: 'abbreviations', label: 'Abbreviations' },
 ];
-
-export const ADD_SECTION_KEYS: readonly string[] = ADD_SECTIONS.map((s) => s.key);

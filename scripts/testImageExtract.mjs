@@ -1,13 +1,13 @@
 /**
  * Offline smoke test for DOCX image extraction + smart section routing.
  *
- * Loads the sample UiBank BRD, runs the extractor, prints the caption for
+ * Loads a DOCX sample, runs the extractor, prints the caption for
  * each image (heading + surrounding context), then applies the same
  * routing rules src/stages/add.ts uses to show where each image would bind.
  *
  * Run:
- *   npm run test:images
  *   npm run test:images -- /path/to/custom.docx
+ *   AGENTIFY_SAMPLE_DOCX=/path/to/custom.docx npm run test:images
  */
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -15,12 +15,14 @@ import JSZip from 'jszip';
 
 const SAMPLE_CANDIDATES = [
   process.argv[2],
-  '/Users/keyulshah/Documents/agentic-delivery-lifecycle-app/backend/app/storage/uploads/a42e5b86-35d7-4755-b355-72eca8c8ab7b/UiBank BRD.docx',
+  process.env.AGENTIFY_SAMPLE_DOCX,
 ].filter(Boolean);
 
 function pickSample() {
   for (const c of SAMPLE_CANDIDATES) if (c && existsSync(c)) return c;
-  throw new Error('No sample .docx available. Pass one as argv[2].');
+  throw new Error(
+    'No sample .docx available. Pass one after -- or set AGENTIFY_SAMPLE_DOCX.',
+  );
 }
 
 /* ─── Ported helpers from src/export/sourceExtract.ts ─────────────── */

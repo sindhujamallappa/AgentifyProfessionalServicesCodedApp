@@ -7,9 +7,8 @@
  * name, appends the generated section content as OOXML paragraphs, and
  * re-packs into a .docx blob.
  *
- * This is the browser analogue of the reference backend's export_docx.py.
- * Not a pixel-for-pixel port (python-docx does XML-level tree ops we can't
- * easily replicate client-side) but preserves the critical elements: the
+ * This browser implementation is intentionally XML-level because the app has
+ * no server-side document builder. It preserves the critical elements: the
  * branded cover page, headers/footers, TOC, and consistent page breaks
  * between numbered sections.
  */
@@ -58,12 +57,9 @@ export async function buildStageDocx(input: BuildDocxInput): Promise<Blob> {
   const kind = input.templateKind ?? inferTemplateKind(input.documentTitle);
 
   // Template-driven path: when the kind has an active Template row in Data
-  // Fabric, fetch BOTH the binary AND the definition.json from the bucket
-  // so the COE-uploaded template (not the bundled fallback) is used and the
-  // splice's heading→key map is derived from the definition (not the
-  // stage-specific legacy maps). When the bucket fetch fails or no active
-  // template exists, ADD still has a bundled heading-map fallback; ASDD falls
-  // back to simple append rendering against the bundled template.
+  // Service, fetch both the binary and definition.json from the bucket. The
+  // splice map is derived from the active definition; ADD also keeps a bundled
+  // heading-map fallback for local smoke tests and missing-template recovery.
   let active: ActiveTemplate | null = null;
   if (kind === 'add' || kind === 'asdd') {
     try {
@@ -123,7 +119,7 @@ export async function buildStageDocx(input: BuildDocxInput): Promise<Blob> {
       // Template-aware path: uploaded ADD/ASDD templates have headings and
       // sample content already in place. Splice generated content into each
       // heading's scope rather than appending fresh sections at the end. ADD
-      // keeps its legacy heading map as a bundled fallback.
+      // keeps a bundled heading map as a fallback.
       patched = replaceTemplateSections(
         patched,
         input,
@@ -315,8 +311,8 @@ async function patchHeadersAndFooters(zip: JSZip, processName: string): Promise<
  * generated output, while preserving the heading paragraph itself so TOC
  * bookmarks + numbering survive.
  *
- * The legacy ADD fallback still uses hardcoded heading keys. Active uploaded
- * templates use their TemplateDefinition instead.
+ * ADD's bundled fallback uses hardcoded heading keys. Active uploaded
+ * templates use their TemplateDefinition.
  */
 const ADD_HEADING_TO_KEY: Record<string, string> = {
   '2|Document Version History': 'document_version_history',
@@ -442,7 +438,7 @@ type ResolvedImage = {
   drawingId: number;
 };
 
-export type ImageRenderCtx = {
+type ImageRenderCtx = {
   /** image://JOB/FILE → rId + intrinsic size in EMUs. */
   resolved: Map<string, ResolvedImage>;
   /** Sanitized Mermaid source → rId + intrinsic size in EMUs. */
@@ -1416,9 +1412,9 @@ function replaceTemplateSections(
   for (const s of input.sections) contentByKey.set(s.key, s.body);
 
   // Heading→outputKey map is derived from the active template's definition
-  // when one is available, falling back to a legacy map only where a bundled
-  // template still needs it. Same `${level}|${text}` key shape keeps the
-  // splice logic independent of the stage kind.
+  // when one is available, falling back to a bundled map only where the ADD
+  // smoke-test path still needs it. Same `${level}|${text}` key shape keeps
+  // the splice logic independent of the stage kind.
   const headingMap: Record<string, string> = definition
     ? buildHeadingMapFromDefinition(definition)
     : fallbackHeadingMap;

@@ -48,10 +48,8 @@ function previewUrlTransform(url: string): string {
 }
 
 // A stage schema describes the section groups + per-key labels the editor
-// should render for a given `stage.kind`. Today there are two: `pdd` (the
-// 26-section UiPath ADD template) and `sdd` (the Phase II Solution Design
-// Document). Future stages with string-valued section dicts can add more
-// schemas here and the editor picks the right one off `stage.kind`.
+// should render for a given `stage.kind`. ADD/ASDD normally load their active
+// template definition; these schemas are the synchronous fallback shape.
 type StageSchema = {
   documentTitle: string;
   groups: { title: string; num?: string; keys: string[]; introKey?: string }[];
@@ -76,13 +74,12 @@ function groupRenderKey(group: StageSchema['groups'][number]): string {
   return `${group.num ?? ""}|${group.title}`;
 }
 
-// Keys must match backend/app/services/stages/add.py ADD_SECTIONS exactly.
+// Keys must match the active ADD template block keys.
 // Sections are grouped so the editor renders the UiPath ADD template
 // structure (Introduction → As-Is → To-Be → Exceptions → UAT → …).
 
 // Section keys the editor hides entirely when the stored value is empty.
-// Mirrors backend _DROP_WHEN_EMPTY / _DROP_WHEN_EMPTY_CONTENT — e.g. the
-// ADD prompt asks the LLM to return "" for ixp_taxonomy when the process
+// The ADD prompt asks the LLM to return "" for ixp_taxonomy when the process
 // is core-RPA-only (no Document Understanding / OCR), and in that case
 // we also skip the card here. Whole-doc edit mode still shows the key so
 // reviewers can reinstate content if the LLM skipped incorrectly.
@@ -219,7 +216,7 @@ const ADD_LABELS: Record<string, string> = {
   uat_group_intro: "UAT Overview",
 };
 
-// Keys must match backend/app/services/stages/asdd.py ASDD_SECTIONS exactly.
+// Keys must match the active ASDD template block keys.
 // Group titles mirror the 11 Heading-1 groups in the UiPath agentic SDD
 // template (asdd_template.dotx). "References", "Appendix", and "Glossary"
 // are H1 leaves in the template and get their own back-matter group.
@@ -346,22 +343,10 @@ const STAGE_SCHEMAS: Record<string, StageSchema> = {
     labels: ASDD_LABELS,
     sectionNums: ASDD_SECTION_NUMS,
   },
-  pdd: {
-    documentTitle: "Agent Design Document (ADD)",
-    groups: ADD_GROUPS,
-    labels: ADD_LABELS,
-    sectionNums: ADD_SECTION_NUMS,
-  },
-  sdd: {
-    documentTitle: "Agentic Solution Design Document (ASDD)",
-    groups: ASDD_GROUPS,
-    labels: ASDD_LABELS,
-    sectionNums: ASDD_SECTION_NUMS,
-  },
 };
 
 function schemaFor(kind: string | undefined): StageSchema {
-  return (kind && STAGE_SCHEMAS[kind]) || STAGE_SCHEMAS.pdd;
+  return (kind && STAGE_SCHEMAS[kind]) || STAGE_SCHEMAS.add;
 }
 
 /**
@@ -561,7 +546,7 @@ function schemaFromDefinition(
 
 /**
  * Pick the right schema:
- *   1. ADD/ASDD stages must wait for the active template — the legacy
+ *   1. ADD/ASDD stages must wait for the active template — the fallback
  *      hardcoded ADD_GROUPS would otherwise flash on first paint with
  *      sections that don't match the COE's template.
  *   2. Other stage kinds use the legacy fallback synchronously.
@@ -573,8 +558,8 @@ function schemaFromDefinition(
 type EditorTemplateKind = "add" | "asdd";
 
 function templateKindForEditorStage(stageKind: string | undefined): EditorTemplateKind | null {
-  if (stageKind === "add" || stageKind === "pdd") return "add";
-  if (stageKind === "asdd" || stageKind === "sdd") return "asdd";
+  if (stageKind === "add") return "add";
+  if (stageKind === "asdd") return "asdd";
   return null;
 }
 
@@ -1291,7 +1276,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
                 <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
                 <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
               </svg>
-              {stage.kind === "asdd" || stage.kind === "sdd" ? "Download ASDD" : "Download ADD"}
+              {stage.kind === "asdd" ? "Download ASDD" : "Download ADD"}
             </a>
             <div className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${
               headerStatus === "View mode" || headerStatus === "Preview" || headerStatus === "Read-only (approved)"

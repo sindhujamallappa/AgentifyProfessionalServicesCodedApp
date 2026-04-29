@@ -11,10 +11,9 @@ import {
 import { ProfileMenu } from './components/ProfileMenu';
 import './globals.css';
 
-// Route-level code splitting. JobDetailPage transitively pulls in
-// CodeMirror, react-md-editor, streamdown, docx, exceljs and jszip —
-// none of which the home page needs. Lazy-loading keeps them out of
-// the initial bundle so '/' paints without parsing them.
+// Route-level code splitting. JobDetailPage transitively pulls in heavy
+// editor/export dependencies such as CodeMirror, streamdown, docx, exceljs,
+// and jszip. Lazy-loading keeps them out of the initial home-page bundle.
 const HomePage = lazy(() => import('./routes/HomePage'));
 const JobsPage = lazy(() => import('./routes/JobsPage'));
 const JobDetailPage = lazy(() => import('./routes/JobDetailPage'));

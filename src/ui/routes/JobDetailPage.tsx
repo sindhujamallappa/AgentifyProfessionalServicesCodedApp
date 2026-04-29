@@ -135,13 +135,11 @@ function keepOptimisticRestart(job: Job, guards: Map<string, number>): Job {
 }
 
 // Labels for the per-stage download buttons in the Hero. Keys must
-// match a stage `kind` in the backend. Adding a new downloadable
+// match a runtime stage `kind`. Adding a new downloadable
 // stage = add an entry here + extend the kinds array in the Hero.
 const STAGE_DOWNLOAD_LABELS: Record<string, string> = {
   add: "Download ADD",
   asdd: "Download ASDD",
-  pdd: "Download ADD",
-  sdd: "Download ASDD",
   test_cases: "Download Test Case",
   // code_gen intentionally omitted — the stage is now a Studio handoff
   // with no file artifact to download. The panel itself has the
@@ -152,8 +150,6 @@ const STAGE_DOWNLOAD_LABELS: Record<string, string> = {
 const STAGE_VIEW_LABELS: Record<string, string> = {
   add: "View ADD",
   asdd: "View ASDD",
-  pdd: "View ADD",
-  sdd: "View ASDD",
   test_cases: "View Test Cases",
   code_gen: "View Studio Handoff",
 };
@@ -161,14 +157,12 @@ const STAGE_VIEW_LABELS: Record<string, string> = {
 const STAGE_DOCUMENT_TITLES: Record<string, string> = {
   add: "Agent Design Document (ADD)",
   asdd: "Agentic Solution Design Document (ASDD)",
-  pdd: "Agent Design Document (ADD)",
-  sdd: "Agentic Solution Design Document (ASDD)",
   test_cases: "Test Cases",
   code_gen: "Studio Handoff",
 };
 
 function runDisplayName(job: Job): string {
-  return job.project_name || job.source_filename || job.source_url || `Run ${job.id.slice(0, 8)}`;
+  return job.project_name || job.source_filename || `Run ${job.id.slice(0, 8)}`;
 }
 
 function documentTitleForStage(kind: string | undefined): string {
@@ -177,18 +171,15 @@ function documentTitleForStage(kind: string | undefined): string {
 }
 
 function stageKindMatches(actual: string | undefined, expected: string): boolean {
-  if (actual === expected) return true;
-  if (expected === "add") return actual === "pdd";
-  if (expected === "asdd") return actual === "sdd";
-  return false;
+  return actual === expected;
 }
 
 function isDocumentStage(kind: string | undefined): boolean {
-  return kind === "add" || kind === "asdd" || kind === "pdd" || kind === "sdd";
+  return kind === "add" || kind === "asdd";
 }
 
 function isAddStage(kind: string | undefined): boolean {
-  return kind === "add" || kind === "pdd";
+  return kind === "add";
 }
 
 function reviewDocumentTitle(job: Job, kind: string | undefined): string {
@@ -470,12 +461,12 @@ export default function JobDetailPage() {
     }
   }, [job, navigate]);
 
-  // Delete can take a while because the backend purges bucket files and
+  // Delete can take a while because the adapter purges bucket files and
   // related entity rows. Mark it pending and leave immediately; JobsPage hides
   // the run while cleanup continues and restores it if deletion fails.
   const onDelete = useCallback(async () => {
     if (!job) return;
-    const label = job.project_name || job.source_filename || job.source_url || job.id.slice(0, 8);
+    const label = job.project_name || job.source_filename || job.id.slice(0, 8);
     if (!(await confirmDeleteJob(label))) {
       return;
     }
@@ -800,10 +791,9 @@ export default function JobDetailPage() {
             <StagePlaceholderCard stage={activeStageForDisplay} processName={processName} />
           )}
 
-          {/* Extracted images are sourced from the BRD/transcript during
-              the PDD ingest step, so they only make sense on the PDD
-              stage. SDD and test_cases derive from the approved PDD
-              content_json, not the original media. */}
+          {/* Extracted images are sourced from the uploaded document during
+              ADD generation. Downstream stages derive from approved stage
+              outputs, not the original media. */}
           {isAddStage(stage?.kind) && !isApproved && (
             <Suspense fallback={null}>
               <ImageGallery jobId={job.id} />
@@ -1014,7 +1004,7 @@ function Hero({
 
             {/* Per-stage download buttons. We render one button per
                 completed (or under-review) stage that has produced
-                output, so the user can re-download the PDD / SDD /
+                output, so the user can re-download the ADD / ASDD /
                 Test Case at any time without navigating back to the
                 stage detail. Label and URL are picked off the stage
                 kind so adding a new stage just needs an entry in
@@ -1157,21 +1147,19 @@ function Hero({
               title={
                 job.project_name ||
                 job.source_filename ||
-                job.source_url ||
                 undefined
               }
             >
               {job.project_name ||
                 job.source_filename ||
-                job.source_url ||
                 "(no source)"}
             </div>
-            {job.project_name && (job.source_filename || job.source_url) && (
+            {job.project_name && job.source_filename && (
               <div
                 className="mt-0.5 truncate text-[11px] text-white/50"
-                title={job.source_filename || job.source_url || undefined}
+                title={job.source_filename}
               >
-                Source: {job.source_filename || job.source_url}
+                Source: {job.source_filename}
               </div>
             )}
             <div className="mt-1 space-y-1 text-[11px] text-white/60">
@@ -1505,10 +1493,8 @@ function ScrollToTopButton() {
 function runningSubtitle(kind: string | undefined): string {
   switch (kind) {
     case "add":
-    case "pdd":
       return "Drafting the Agent Design Document";
     case "asdd":
-    case "sdd":
       return "Drafting the Agent Solution Design Document";
     case "test_cases":
       return "Generating test cases";
@@ -1549,7 +1535,7 @@ function RunningStageCard({
       <section className="flex items-center gap-4 rounded-lg border border-line2 bg-surface px-6 py-5 shadow-card">
         <div className="h-10 w-10 shrink-0 animate-spin rounded-full border-2 border-uipath-line border-t-uipath-orange" />
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-semibold text-uipath-ink">Agent is loading…</h2>
+          <h2 className="text-base font-semibold text-uipath-ink">Agent is running…</h2>
           <p
             className="mt-0.5 truncate text-sm text-uipath-muted"
             title={processName ? `${runningSubtitle(kind)} for ${processName}` : runningSubtitle(kind)}

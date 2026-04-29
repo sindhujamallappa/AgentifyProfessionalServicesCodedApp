@@ -10,7 +10,7 @@ interface UiPathAuthEnv {
   scope?: string;
 }
 
-export interface UiPathRuntimeConfig {
+interface UiPathRuntimeConfig {
   auth: UiPathAuthEnv;
   folderId: number;
   bucketId: number;
@@ -40,7 +40,6 @@ const env = {
   entityProjectId: import.meta.env.VITE_UIPATH_ENTITY_PROJECT_ID,
   entityStageId: import.meta.env.VITE_UIPATH_ENTITY_STAGE_ID,
   entityArtifactId: import.meta.env.VITE_UIPATH_ENTITY_ARTIFACT_ID,
-  entityApprovalId: import.meta.env.VITE_UIPATH_ENTITY_APPROVAL_ID,
   entityLlmRunId: import.meta.env.VITE_UIPATH_ENTITY_LLMRUN_ID,
   entityTemplateId: import.meta.env.VITE_UIPATH_ENTITY_TEMPLATE_ID,
   llmBaseUrl: import.meta.env.VITE_UIPATH_LLM_BASE_URL ?? import.meta.env.VITE_UIPATH_BASE_URL,
@@ -108,7 +107,6 @@ export function loadConfig(): UiPathRuntimeConfig {
       project: requireStr('VITE_UIPATH_ENTITY_PROJECT_ID', env.entityProjectId),
       stage: requireStr('VITE_UIPATH_ENTITY_STAGE_ID', env.entityStageId),
       artifact: requireStr('VITE_UIPATH_ENTITY_ARTIFACT_ID', env.entityArtifactId),
-      approval: requireStr('VITE_UIPATH_ENTITY_APPROVAL_ID', env.entityApprovalId),
       llmRun: requireStr('VITE_UIPATH_ENTITY_LLMRUN_ID', env.entityLlmRunId),
       template: requireStr('VITE_UIPATH_ENTITY_TEMPLATE_ID', env.entityTemplateId),
     },

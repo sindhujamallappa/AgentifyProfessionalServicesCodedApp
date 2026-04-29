@@ -12,13 +12,14 @@
  * This is a smoke test — it does NOT run the full ADD/ASDD/Tests/CodeGen
  * pipeline (that takes ~3 minutes of LLM time). It proves the three
  * integration points the app depends on are live:
- *   - Data Fabric entity CRUD (via SDK)
+ *   - Data Service entity CRUD (via SDK)
  *   - Storage Bucket upload + read
  *   - LLM Gateway chat completions
  *
  * Run:
  *   npm run test:e2e
  *   npm run test:e2e -- /path/to/sample.docx
+ *   AGENTIFY_SAMPLE_DOCX=/path/to/sample.docx npm run test:e2e
  */
 import { readFileSync, existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -41,7 +42,7 @@ function parseEnvFile(path) {
 
 const SAMPLE_CANDIDATES = [
   process.argv[2],
-  '/Users/keyulshah/Documents/agentic-delivery-lifecycle-app/backend/app/storage/uploads/a42e5b86-35d7-4755-b355-72eca8c8ab7b/UiBank BRD.docx',
+  process.env.AGENTIFY_SAMPLE_DOCX,
 ].filter(Boolean);
 
 function pickSampleFile() {
@@ -81,7 +82,6 @@ async function main() {
     project: env.VITE_UIPATH_ENTITY_PROJECT_ID,
     stage: env.VITE_UIPATH_ENTITY_STAGE_ID,
     artifact: env.VITE_UIPATH_ENTITY_ARTIFACT_ID,
-    approval: env.VITE_UIPATH_ENTITY_APPROVAL_ID,
     llmRun: env.VITE_UIPATH_ENTITY_LLMRUN_ID,
   };
 
@@ -279,7 +279,7 @@ async function main() {
   console.log('\n============================================================');
   console.log('E2E smoke test PASSED');
   console.log('============================================================');
-  console.log(`Entities reachable: project, stage, artifact, approval, llmRun`);
+  console.log(`Entities reachable: project, stage, artifact, llmRun`);
   console.log(`LLM reply: ${reply.trim()}  (${ms}ms)`);
   console.log(`Test project: ${projectName} (${projectId}) — archived`);
 }

@@ -22,7 +22,7 @@ const PLACEHOLDER_RE = new RegExp(
   "gi",
 );
 
-export type IssueCount = {
+type IssueCount = {
   gaps: number;
   placeholders: number;
   total: number;

@@ -15,8 +15,8 @@ import { ReviewPlaceholderLink } from "./ReviewPlaceholderLink";
 // Single-section CodeMirror editor with a live preview alongside it.
 // 50/50 fixed split — drops the TOC + drag-handle of the whole-doc
 // editor since a single section doesn't need them. Shares the CodeMirror
-// theme + Streamdown preview setup with MarkdownUnifiedEditor so edit
-// behaviour feels identical in both modes.
+// theme + Streamdown preview setup used by the full-document editor so edit
+// behavior feels identical in both modes.
 
 const loadCodeMirror = () => import("@uiw/react-codemirror");
 const CodeMirror: any = lazy(loadCodeMirror);
@@ -94,7 +94,7 @@ export function SectionEditor({ value, onChange, height = 360 }: Props) {
     };
   }, [previewValue]);
 
-  // Bidirectional synced scroll — mirrors MarkdownUnifiedEditor.
+  // Bidirectional synced scroll between the editor and preview panes.
   const editorScrollerRef = useRef<HTMLElement | null>(null);
   const previewScrollerRef = useRef<HTMLDivElement | null>(null);
   const syncLockUntilRef = useRef(0);

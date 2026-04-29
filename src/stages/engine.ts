@@ -1,6 +1,6 @@
 /**
  * Stage execution engine. Reads the stage + its project's artifacts from
- * Data Fabric / Buckets, dispatches to the registered handler for that stage
+ * Data Service / Buckets, dispatches to the registered handler for that stage
  * kind, and streams progress back. On ANY error, writes a descriptive
  * `error` to the Stage row and flips status to "rejected" (mapped to UI
  * "failed") so the UI surfaces it — never leaves the stage hanging in
@@ -14,7 +14,7 @@ import { asddStageDefinition } from './asdd';
 import { codeGenStageDefinition } from './codeGen';
 import { testCasesStageDefinition } from './testCases';
 import { getStageDefinition, registerStage } from './registry';
-import { normalizeStageKind, type PreviousStageOutput, type StageDefinition, type StageInput, type StageKind } from './types';
+import type { PreviousStageOutput, StageDefinition, StageInput, StageKind } from './types';
 
 let registered = false;
 function ensureRegistered(): void {
@@ -33,8 +33,8 @@ async function failStage(stageId: string, msg: string): Promise<void> {
       Id: stageId,
       status: 'rejected',
       completedAt: new Date().toISOString(),
-      ...({ errorDesc: msg.slice(0, 2000) } as object),
-    } as { Id: string });
+      errorDesc: msg.slice(0, 2000),
+    });
   } catch (writeErr) {
     console.error('[runStage] failed to persist error state:', writeErr);
   }
@@ -123,7 +123,7 @@ async function runStageInner(stageId: string): Promise<void> {
     // bucket file. Opens a read URI per prior output — 2-3 fetches per run.
     for (const s of sibling) {
       if (s.Id === stageId) continue;
-      const isApproved = s.status === 'approved' || s.status === 'complete';
+      const isApproved = s.status === 'approved';
       const hasContent = typeof s.outputBucketPath === 'string' && s.outputBucketPath.length > 0;
       if (!isApproved || !hasContent) continue;
       const entry: PreviousStageOutput = {
@@ -151,9 +151,7 @@ async function runStageInner(stageId: string): Promise<void> {
       } catch (err) {
         console.warn(`[runStage] failed to parse previous output for ${s.kind}:`, err);
       }
-      previousOutputs[s.kind as StageKind] = entry;
-      const normalizedKind = normalizeStageKind(s.kind);
-      if (normalizedKind) previousOutputs[normalizedKind] = entry;
+      previousOutputs[s.kind] = entry;
     }
 
     input = {

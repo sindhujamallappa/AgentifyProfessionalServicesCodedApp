@@ -3,8 +3,8 @@
 // helpers throughout the app — add a new stage here and it shows up
 // automatically.
 
-export type LifecycleStage = {
-  kind: string; // must match a stage `kind` in the backend
+type LifecycleStage = {
+  kind: string; // must match a runtime stage `kind`
   label: string;
   description: string;
   available: boolean; // false → shown as "Coming soon"
@@ -40,13 +40,5 @@ export const LIFECYCLE_STAGES: LifecycleStage[] = [
 ];
 
 export function getStageLabel(kind: string): string {
-  const normalized = kind === "pdd" ? "add" : kind === "sdd" ? "asdd" : kind;
-  return LIFECYCLE_STAGES.find((s) => s.kind === normalized)?.label ?? kind;
-}
-
-export function nextStage(kind: string): LifecycleStage | null {
-  const normalized = kind === "pdd" ? "add" : kind === "sdd" ? "asdd" : kind;
-  const idx = LIFECYCLE_STAGES.findIndex((s) => s.kind === normalized);
-  if (idx < 0 || idx + 1 >= LIFECYCLE_STAGES.length) return null;
-  return LIFECYCLE_STAGES[idx + 1];
+  return LIFECYCLE_STAGES.find((s) => s.kind === kind)?.label ?? kind;
 }

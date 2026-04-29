@@ -176,7 +176,7 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function isMermaidFenceLang(lang: string): boolean {
+function isMermaidFenceLang(lang: string): boolean {
   return /^(mermaid|mmd)\b/i.test(lang.trim());
 }
 

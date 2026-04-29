@@ -5,6 +5,43 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+function manualVendorChunk(id: string): string | undefined {
+  const normalized = id.split(path.sep).join('/');
+  if (!normalized.includes('/node_modules/')) return undefined;
+
+  if (
+    /\/node_modules\/(react|react-dom|react-router|react-router-dom)\//.test(normalized)
+  ) {
+    return 'vendor-react';
+  }
+  if (
+    normalized.includes('/node_modules/@uipath/') ||
+    normalized.includes('/node_modules/zod/')
+  ) {
+    return 'vendor-uipath';
+  }
+  if (normalized.includes('/node_modules/exceljs/')) return 'vendor-exceljs';
+  if (normalized.includes('/node_modules/docx-preview/')) return 'vendor-docx-preview';
+  if (normalized.includes('/node_modules/docx/')) return 'vendor-docx';
+  if (normalized.includes('/node_modules/jszip/')) return 'vendor-zip';
+  if (normalized.includes('/node_modules/pdfjs-dist/')) return 'vendor-pdfjs';
+  if (normalized.includes('/node_modules/mammoth/')) return 'vendor-mammoth';
+  if (
+    normalized.includes('/node_modules/@codemirror/') ||
+    normalized.includes('/node_modules/@uiw/react-codemirror/')
+  ) {
+    return 'vendor-editor';
+  }
+  if (
+    normalized.includes('/node_modules/streamdown/') ||
+    normalized.includes('/node_modules/katex/')
+  ) {
+    return 'vendor-markdown';
+  }
+
+  return undefined;
+}
+
 /**
  * Dev server runs on the port advertised in VITE_UIPATH_REDIRECT_URI so the
  * OAuth callback lands back on the app.
@@ -46,6 +83,17 @@ export default defineConfig(({ mode }) => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src/ui'),
+      },
+    },
+    build: {
+      // Large office/PDF/diagram libraries are loaded on demand. Keep the
+      // warning focused on unexpectedly huge app chunks, not known lazy vendor
+      // packages such as ExcelJS and Mermaid.
+      chunkSizeWarningLimit: 1000,
+      rollupOptions: {
+        output: {
+          manualChunks: manualVendorChunk,
+        },
       },
     },
     server: { host: '127.0.0.1', port, strictPort: true, proxy },

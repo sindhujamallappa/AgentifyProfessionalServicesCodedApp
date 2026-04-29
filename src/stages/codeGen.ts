@@ -10,14 +10,11 @@ import type { StageDefinition, StageInput, StageContext, StageProgressEvent } fr
 
 export const codeGenStageDefinition: StageDefinition = {
   kind: 'code_gen',
-  label: 'Code Generation',
-  requiresApproval: false,
-  outputFormat: 'bundle',
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
 
-    const add = input.previousOutputs.add ?? input.previousOutputs.pdd;
-    const asdd = input.previousOutputs.asdd ?? input.previousOutputs.sdd;
+    const add = input.previousOutputs.add;
+    const asdd = input.previousOutputs.asdd;
     if (!add?.contentJson || !asdd?.contentJson) {
       throw new Error('Code Generation stage requires approved ADD and ASDD on the same project.');
     }
@@ -55,11 +52,9 @@ export const codeGenStageDefinition: StageDefinition = {
       status: 'approved',
       completedAt: new Date().toISOString(),
       outputBucketPath: jsonPath,
-      ...({
-        contentMd: handoff.markdown.slice(0, 9_500),
-        approvedAt: new Date().toISOString(),
-      } as Partial<Record<string, unknown>>),
-    } as { Id: string });
+      contentMd: handoff.markdown.slice(0, 9_500),
+      approvedAt: new Date().toISOString(),
+    });
     await repo.projects.update({
       Id: input.projectId,
       currentStageKind: 'code_gen',

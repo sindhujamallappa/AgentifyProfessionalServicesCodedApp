@@ -54,10 +54,6 @@ export async function isAdminUser(): Promise<boolean> {
   return allow.includes(email.toLowerCase());
 }
 
-export function clearRoleCache(): void {
-  cachedEmail = null;
-}
-
 function extractEmailFromJwt(token: string | undefined): string | null {
   const payload = token?.split('.')[1];
   if (!payload) return null;

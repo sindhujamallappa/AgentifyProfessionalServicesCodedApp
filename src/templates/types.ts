@@ -14,21 +14,7 @@
  * Stored as a `definition.json` in the same bucket folder as the
  * `template.docx` (or `.xlsx`). The `Template` entity row points at both.
  */
-import type { StageKind } from '../stages/types';
-
 export type TemplateKind = 'add' | 'asdd' | 'test_cases';
-
-/**
- * Maps a StageKind to its TemplateKind. The app's stage names predate the
- * template feature (pdd → add, sdd → asdd) so we keep that legacy alias.
- * Returns null for stages that have no template (code_gen).
- */
-export function templateKindForStage(stage: StageKind): TemplateKind | null {
-  if (stage === 'pdd' || stage === 'add') return 'add';
-  if (stage === 'sdd' || stage === 'asdd') return 'asdd';
-  if (stage === 'test_cases') return 'test_cases';
-  return null;
-}
 
 /**
  * Top-level template definition. Versioned so we can evolve the shape
@@ -136,7 +122,7 @@ export interface DynamicTableBlockSpec extends BlockBase {
   fixedFirstColumn?: string[];
 }
 
-export interface TableColumnSpec {
+interface TableColumnSpec {
   name: string;
   /** Optional per-column hint surfaced in the prompt — e.g. "exactly one
    *  of: Yes, No" or "FR01, FR02, …". */

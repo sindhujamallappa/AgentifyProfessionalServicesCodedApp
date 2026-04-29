@@ -8,7 +8,6 @@ export interface EntityIds {
   project: string;
   stage: string;
   artifact: string;
-  approval: string;
   llmRun: string;
   template: string;
 }
@@ -20,6 +19,10 @@ export interface ProjectRecord {
   status: 'active' | 'archived';
   currentStageKind: StageKind;
   createdAt: string;
+  inputType?: string | null;
+  sourceFilename?: string | null;
+  updatedAt?: string | null;
+  errorDesc?: string | null;
 }
 
 export interface StageRecord {
@@ -28,9 +31,14 @@ export interface StageRecord {
   kind: StageKind;
   status: StageStatus;
   sequence: number;
-  outputBucketPath?: string;
-  startedAt?: string;
-  completedAt?: string;
+  outputBucketPath?: string | null;
+  startedAt?: string | null;
+  completedAt?: string | null;
+  contentMd?: string | null;
+  contentJson?: string | null;
+  version?: number | null;
+  approvedAt?: string | null;
+  errorDesc?: string | null;
 }
 
 export interface ArtifactRecord {
@@ -41,16 +49,6 @@ export interface ArtifactRecord {
   bucketPath: string;
   mimeType: string;
   sizeBytes: number;
-}
-
-export interface ApprovalRecord {
-  Id: string;
-  stageId: string;
-  taskId: number;
-  decision: 'approved' | 'rejected' | 'pending';
-  reviewerEmail?: string;
-  comments?: string;
-  decidedAt?: string;
 }
 
 export interface LLMRunRecord {
@@ -68,7 +66,7 @@ export interface LLMRunRecord {
 /**
  * Custom template uploaded by COE. One row per uploaded template; only one
  * per `kind` may have isActive=true at a time (enforced at write-time, not
- * at the schema level — Data Fabric has no partial-uniqueness constraint).
+ * at the schema level — Data Service has no partial-uniqueness constraint).
  */
 export interface TemplateRecord {
   Id: string;
@@ -196,7 +194,7 @@ async function queryByInChunks<T extends EntityRecord>(
   return rows.flat();
 }
 
-export function makeEntityRepo(ids: EntityIds) {
+function makeEntityRepo(ids: EntityIds) {
   return {
     projects: {
       insert: (row: Omit<ProjectRecord, 'Id'>) => insertOne<ProjectRecord>(ids.project, row),
@@ -233,13 +231,6 @@ export function makeEntityRepo(ids: EntityIds) {
       forStage: (stageId: string) =>
         queryBy<ArtifactRecord>(ids.artifact, [eq('stageId', stageId)]),
       deleteMany: (rowIds: string[]) => deleteByIds(ids.artifact, rowIds),
-    },
-    approvals: {
-      insert: (row: Omit<ApprovalRecord, 'Id'>) => insertOne<ApprovalRecord>(ids.approval, row),
-      update: (patch: Partial<ApprovalRecord> & { Id: string }) => updateOne(ids.approval, patch),
-      forStage: (stageId: string) =>
-        queryBy<ApprovalRecord>(ids.approval, [eq('stageId', stageId)]),
-      deleteMany: (rowIds: string[]) => deleteByIds(ids.approval, rowIds),
     },
     llmRuns: {
       insert: (row: Omit<LLMRunRecord, 'Id'>) => insertOne<LLMRunRecord>(ids.llmRun, row),
@@ -285,7 +276,7 @@ export function makeEntityRepo(ids: EntityIds) {
   };
 }
 
-export type EntityRepo = ReturnType<typeof makeEntityRepo>;
+type EntityRepo = ReturnType<typeof makeEntityRepo>;
 
 let defaultRepo: EntityRepo | null = null;
 

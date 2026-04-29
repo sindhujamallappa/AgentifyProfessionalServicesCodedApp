@@ -1,11 +1,11 @@
 /**
- * Test Cases + UAT plan prompt. Ported from backend's stages/test_cases.py.
+ * Test Cases + UAT plan prompt.
  * Output shape differs from ADD/ASDD (nested JSON, not flat key->markdown).
  */
 
 export const TEST_CASES_PROMPT_VERSION = '2026-04-tests-v1';
 
-export interface TestCase {
+interface TestCase {
   case_id: string;
   category: 'Functional' | 'NFR';
   source_section: string;
@@ -15,7 +15,7 @@ export interface TestCase {
   expected_result: string;
 }
 
-export interface UatPlan {
+interface UatPlan {
   purpose: string;
   in_scope: string;
   out_of_scope: string;

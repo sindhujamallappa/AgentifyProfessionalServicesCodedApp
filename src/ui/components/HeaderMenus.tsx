@@ -451,7 +451,7 @@ function ActivityItem({
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <div className="truncate text-xs font-bold text-uipath-ink">
-              {job.project_name || job.source_filename || job.source_url || "Untitled run"}
+              {job.project_name || job.source_filename || "Untitled run"}
             </div>
             <span className="shrink-0 text-[10px] text-uipath-muted">
               {formatRelativeTime(job.updated_at)}
