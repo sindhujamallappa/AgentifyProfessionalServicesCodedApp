@@ -174,8 +174,8 @@ export default function TemplatesPage() {
               <div className="min-w-0">
                 <h1 className="text-2xl font-bold text-uipath-ink">Templates</h1>
                 <p className="mt-1 max-w-xl text-sm text-uipath-slate">
-                  Pick the Word or Excel template the app uses to generate Agent Defination Document - ADD,
-                  Agent Solution Defination Document - ASDD and Test Case documents. The one marked{' '}
+                  Pick the Word or Excel template the app uses to generate Agent Design Document (ADD),
+                  Agentic Solution Design Document (ASDD), and Test Case documents. The one marked{' '}
                   <span className="font-semibold text-uipath-orange">
                     Currently in use
                   </span>{' '}

@@ -13,13 +13,13 @@ export type LifecycleStage = {
 export const LIFECYCLE_STAGES: LifecycleStage[] = [
   {
     kind: "add",
-    label: "Agent Design Document",
+    label: "Agent Design Document (ADD)",
     description: "Upload a BRD/SOP, transcript, or video — we draft the ADD.",
     available: true,
   },
   {
     kind: "asdd",
-    label: "Agent Solution Design Document",
+    label: "Agentic Solution Design Document (ASDD)",
     description: "Generate the ASDD from the approved ADD.",
     available: true,
   },

@@ -30,8 +30,18 @@ const COLUMN_META: Record<
   string,
   { label: string; accent: string; short: string; sublabel: string }
 > = {
-  add: { label: "ADD", accent: "bg-uipath-navy", short: "ADD", sublabel: "Design draft" },
-  asdd: { label: "ASDD", accent: "bg-uipath-orange", short: "ASDD", sublabel: "Solution design" },
+  add: {
+    label: "Agent Design Document",
+    accent: "bg-uipath-navy",
+    short: "ADD",
+    sublabel: "ADD design draft",
+  },
+  asdd: {
+    label: "Agentic Solution Design Document",
+    accent: "bg-uipath-orange",
+    short: "ASDD",
+    sublabel: "ASDD solution design",
+  },
   test_cases: { label: "Test Cases", accent: "bg-uipath-success", short: "TEST", sublabel: "Validation" },
   code_gen: { label: "Code Gen", accent: "bg-uipath-ink", short: "CODE", sublabel: "Studio handoff" },
 };
@@ -245,7 +255,7 @@ function KanbanColumn({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${accent}`} aria-hidden />
-            <span className="truncate text-xs font-bold uppercase tracking-wider text-uipath-ink">
+            <span className="text-[11px] font-bold uppercase leading-snug tracking-wider text-uipath-ink">
               {label}
             </span>
           </div>
@@ -618,8 +628,8 @@ const STAGE_DETAIL_TONE: Record<StageStatus, string> = {
 
 function EmptyColumn({ kind }: { kind: string }) {
   const hint: Record<string, string> = {
-    add: "No runs currently in the ADD stage.",
-    asdd: "No runs currently in the ASDD stage.",
+    add: "No runs currently in the Agent Design Document stage.",
+    asdd: "No runs currently in the Agentic Solution Design Document stage.",
     test_cases: "No runs currently in the Test Cases stage.",
     code_gen: "No completed runs yet.",
   };
