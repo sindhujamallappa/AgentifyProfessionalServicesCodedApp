@@ -8,6 +8,7 @@ import { ADD_SECTIONS } from '../prompts/add';
 import { ASDD_SECTIONS } from '../prompts/asdd';
 import { chatComplete } from '../uipath/llmGateway';
 import { stageContentJsonPath, stageContentMdPath, uploadText } from '../uipath/buckets';
+import { loadActiveTemplate } from '../uipath/dataAdapter';
 import { getEntityRepo } from '../uipath/entities';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
@@ -28,7 +29,18 @@ export const testCasesStageDefinition: StageDefinition = {
       );
     }
 
-    yield { type: 'section_started', name: 'llm', index: 0, total: 1 };
+    yield { type: 'section_started', name: 'template', index: 0, total: 2 };
+
+    const active = await loadActiveTemplate('test_cases');
+    if (!active) {
+      throw new Error(
+        'No active Test Cases template configured. Ask an admin to upload + activate one in Templates.',
+      );
+    }
+    const promptVersion = `${TEST_CASES_PROMPT_VERSION}+${active.definition.promptVersion}`;
+
+    yield { type: 'section_completed', name: 'template', index: 0, total: 2 };
+    yield { type: 'section_started', name: 'llm', index: 1, total: 2 };
 
     const project = await repo.projects.byId(input.projectId);
     const systemPrompt = buildTestCasesSystemPrompt(project?.name);
@@ -59,7 +71,7 @@ export const testCasesStageDefinition: StageDefinition = {
     await repo.llmRuns.insert({
       stageId: input.stageId,
       model: completion.model,
-      promptVersion: TEST_CASES_PROMPT_VERSION,
+      promptVersion,
       inputTokens: completion.usage.inputTokens,
       outputTokens: completion.usage.outputTokens,
       latencyMs: completion.latencyMs,
@@ -92,7 +104,7 @@ export const testCasesStageDefinition: StageDefinition = {
       ...({ contentMd: contentMd.slice(0, 9_500) } as Partial<Record<string, unknown>>),
     } as { Id: string });
 
-    yield { type: 'section_completed', name: 'llm', index: 0, total: 1 };
+    yield { type: 'section_completed', name: 'llm', index: 1, total: 2 };
     yield {
       type: 'done',
       output: {

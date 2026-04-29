@@ -1,12 +1,14 @@
 /**
- * Test Cases XLSX exporter. Loads the binary `tests_template.xlsx` shipped
- * with the reference backend (via Vite `?url` bundling), writes rows into
- * the existing "UAT Test Cases" + "Test Plan" sheets so the output keeps
- * the UiPath branding + cell styling. Falls back to a bare-bones workbook
- * if the template can't be fetched (e.g. during tests).
+ * Test Cases XLSX exporter. Loads the active uploaded Excel template when
+ * configured, otherwise falls back to the bundled `tests_template.xlsx`.
+ * Writes rows into the existing "UAT Test Cases" + "Test Plan" sheets so
+ * the output keeps the workbook branding + cell styling. Falls back to a
+ * bare-bones workbook if no usable template can be loaded.
  */
 import ExcelJS from 'exceljs';
 import testsTemplateUrl from './templates/tests_template.xlsx?url';
+import { defaultBucketContext, downloadArtifact } from '../uipath/buckets';
+import { loadActiveTemplate } from '../uipath/dataAdapter';
 
 export interface TestCaseRow {
   case_id: string;
@@ -43,13 +45,12 @@ const EXAMPLE_ROWS = [8, 9]; // rows the reference template ships with
 
 export async function buildTestCasesXlsx(input: BuildTestXlsxInput): Promise<Blob> {
   const wb = await loadTemplateWorkbook();
-  if (wb.worksheets.length === 0) {
+  const testCasesSheet = wb.getWorksheet('UAT Test Cases');
+  if (wb.worksheets.length === 0 || !testCasesSheet) {
     return buildScratchWorkbook(input);
   }
 
-  if (wb.getWorksheet('UAT Test Cases')) {
-    fillUatTestCasesSheet(wb.getWorksheet('UAT Test Cases')!, input);
-  }
+  fillUatTestCasesSheet(testCasesSheet, input);
   if (wb.getWorksheet('Test Plan')) {
     fillTestPlanSheet(wb.getWorksheet('Test Plan')!, input.uatPlan);
   }
@@ -61,6 +62,9 @@ export async function buildTestCasesXlsx(input: BuildTestXlsxInput): Promise<Blo
 }
 
 async function loadTemplateWorkbook(): Promise<ExcelJS.Workbook> {
+  const active = await loadActiveTestCasesWorkbook();
+  if (active) return active;
+
   const wb = new ExcelJS.Workbook();
   try {
     const res = await fetch(testsTemplateUrl);
@@ -71,6 +75,31 @@ async function loadTemplateWorkbook(): Promise<ExcelJS.Workbook> {
   } catch (err) {
     console.warn('[xlsx] falling back to scratch workbook:', err);
     return wb;
+  }
+}
+
+async function loadActiveTestCasesWorkbook(): Promise<ExcelJS.Workbook | null> {
+  try {
+    const active = await loadActiveTemplate('test_cases');
+    if (!active) return null;
+
+    const blob = await downloadArtifact(
+      defaultBucketContext(),
+      active.record.bucketTemplatePath,
+    );
+    const buf = await blob.arrayBuffer();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    if (!wb.getWorksheet('UAT Test Cases')) {
+      console.warn(
+        '[xlsx] active test_cases template has no "UAT Test Cases" sheet; falling back to bundled',
+      );
+      return null;
+    }
+    return wb;
+  } catch (err) {
+    console.warn('[xlsx] active test_cases template failed; falling back to bundled:', err);
+    return null;
   }
 }
 

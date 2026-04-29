@@ -339,7 +339,9 @@ function EmptyState({
       </h3>
       <p className="mx-auto mt-1 max-w-md text-sm text-uipath-slate">
         {admin
-          ? `Upload a Word${kind === 'test_cases' ? ' or Excel' : ''} document to set the look and feel of generated ${kindLabel} files.`
+          ? kind === 'test_cases'
+            ? 'Upload an Excel workbook to set the look and feel of generated Test Case files.'
+            : `Upload a Word document to set the look and feel of generated ${kindLabel} files.`
           : `An administrator hasn't set up a ${kindLabel} template yet. Reach out to your admin to get started.`}
       </p>
       {admin && (

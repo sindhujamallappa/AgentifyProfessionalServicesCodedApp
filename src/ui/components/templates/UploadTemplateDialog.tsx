@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import ExcelJS from 'exceljs';
 import type { TemplateKind } from '../../../templates/types';
 import { parseDocxBlocks } from '../../../templates/parseDocxBlocks';
 import { buildDefaultDefinition } from '../../../templates/defaultDefinition';
@@ -16,7 +17,11 @@ export function UploadTemplateDialog({ kind, onClose, onUploaded }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const acceptExt = kind === 'test_cases' ? '.xlsx' : '.docx';
+  const isTestCases = kind === 'test_cases';
+  const acceptExt = isTestCases
+    ? '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    : '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const fileExtLabel = isTestCases ? '.xlsx' : '.docx';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,7 +38,7 @@ export function UploadTemplateDialog({ kind, onClose, onUploaded }: Props) {
     try {
       let definition;
       if (kind === 'test_cases') {
-        // xlsx parser is Phase D — for now upload a minimal definition.
+        await validateTestCasesWorkbook(file);
         definition = {
           schemaVersion: 1 as const,
           name: name.trim(),
@@ -89,8 +94,9 @@ export function UploadTemplateDialog({ kind, onClose, onUploaded }: Props) {
           Upload {kind === 'add' ? 'ADD' : kind === 'asdd' ? 'ASDD' : 'Test Cases'} template
         </h2>
         <p className="mt-1 text-sm text-uipath-slate">
-          The file's headings become section anchors. Each heading is initially a
-          dynamic prose block — refine per-block in the editor before activating.
+          {isTestCases
+            ? 'Upload an Excel workbook for Test Case export. It must include the "UAT Test Cases" sheet, and may include "Test Plan" for UAT plan content.'
+            : "The file's headings become section anchors. Each heading is initially a dynamic prose block — refine per-block in the editor before activating."}
         </p>
 
         <label className="mt-4 block">
@@ -101,14 +107,18 @@ export function UploadTemplateDialog({ kind, onClose, onUploaded }: Props) {
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. Agent Defination Document v1.0"
+            placeholder={
+              isTestCases
+                ? 'e.g. Test Cases Template v1.0'
+                : 'e.g. Agent Defination Document v1.0'
+            }
             className="mt-1 w-full rounded-md border border-uipath-line px-3 py-2 text-sm focus:border-uipath-orange focus:outline-none"
           />
         </label>
 
         <label className="mt-3 block">
           <span className="text-xs font-semibold uppercase tracking-wider text-uipath-muted">
-            File ({acceptExt})
+            File ({fileExtLabel})
           </span>
           <input
             type="file"
@@ -144,4 +154,23 @@ export function UploadTemplateDialog({ kind, onClose, onUploaded }: Props) {
       </form>
     </div>
   );
+}
+
+async function validateTestCasesWorkbook(file: File): Promise<void> {
+  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    throw new Error('Test Case template must be an .xlsx Excel workbook.');
+  }
+
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.load(await file.arrayBuffer());
+  } catch (err) {
+    throw new Error(
+      `Could not read Excel workbook: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (!wb.getWorksheet('UAT Test Cases')) {
+    throw new Error('Excel template must include a sheet named "UAT Test Cases".');
+  }
 }

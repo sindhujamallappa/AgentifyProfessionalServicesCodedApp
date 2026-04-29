@@ -99,7 +99,9 @@ export function TemplateCard({
             }`}
           >
             <EditIcon />
-            <span className="truncate">{isAdmin ? 'Edit content' : 'View content'}</span>
+            <span className="truncate">
+              {isXlsx ? 'View setup' : isAdmin ? 'Edit content' : 'View content'}
+            </span>
           </Link>
           {isAdmin && !archived && !record.isActive && (
             <button

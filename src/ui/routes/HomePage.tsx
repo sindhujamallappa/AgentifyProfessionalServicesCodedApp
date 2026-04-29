@@ -25,7 +25,7 @@ export default function HomePage() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadRef = useRef<((opts: { force: boolean }) => void) | null>(null);
-  // null = still loading the check, true = required document templates are
+  // null = still loading the check, true = required generation templates are
   // active and we can let users start a job, false = a required template
   // and the upload form should be replaced with a "contact admin" notice.
   const [templatesReady, setTemplatesReady] = useState<boolean | null>(null);
@@ -33,12 +33,17 @@ export default function HomePage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([loadActiveTemplate('add'), loadActiveTemplate('asdd')])
-      .then(([add, asdd]) => {
+    Promise.all([
+      loadActiveTemplate('add'),
+      loadActiveTemplate('asdd'),
+      loadActiveTemplate('test_cases'),
+    ])
+      .then(([add, asdd, testCases]) => {
         if (cancelled) return;
         const missing = [
           !add ? 'ADD' : null,
           !asdd ? 'ASDD' : null,
+          !testCases ? 'Test Cases' : null,
         ].filter(Boolean);
         setTemplatesReady(missing.length === 0);
         setTemplateError(
@@ -387,9 +392,9 @@ function TemplatesNotConfiguredNotice({ detail }: { detail?: string | null }) {
         Templates not configured
       </h3>
       <p className="mt-2 max-w-sm text-sm text-uipath-slate">
-        The active ADD or ASDD template is missing or cannot load its definition file.
-        Please repair or reactivate the company-wide template before starting a
-        new job.
+        The active ADD, ASDD, or Test Cases template is missing or cannot load
+        its definition file. Please repair or reactivate the company-wide
+        template before starting a new job.
       </p>
       {detail ? (
         <p className="mt-3 max-w-md break-words rounded-md border border-uipath-line bg-white px-3 py-2 text-left text-[11px] text-uipath-muted">
@@ -397,7 +402,7 @@ function TemplatesNotConfiguredNotice({ detail }: { detail?: string | null }) {
         </p>
       ) : null}
       <p className="mt-3 text-[11px] uppercase tracking-wider text-uipath-muted">
-        Admins · Templates → ADD / ASDD → Set as active
+        Admins · Templates → ADD / ASDD / Test Cases → Set as active
       </p>
     </div>
   );

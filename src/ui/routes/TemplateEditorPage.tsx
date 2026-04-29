@@ -303,6 +303,7 @@ export default function TemplateEditorPage() {
       </div>
     );
   if (!definition) return null;
+  const isSpreadsheetTemplate = recordKind === 'test_cases';
 
   // Derive a quick stats summary so the COE can see at a glance how many
   // blocks are dynamic vs static across the whole template.
@@ -340,12 +341,14 @@ export default function TemplateEditorPage() {
             <div className="min-w-0">
               <h1 className="text-2xl font-bold text-uipath-ink truncate">{recordName}</h1>
               <p className="mt-1 text-sm text-uipath-slate">
-                {admin
+                {isSpreadsheetTemplate
+                  ? 'Excel workbook template for Test Case export. Upload and activation are managed from the Templates page.'
+                  : admin
                   ? 'Mark each block static (template content survives verbatim) or dynamic (LLM emits content). For dynamic blocks, set the type and rules so the prompt generates well-shaped output.'
                   : 'Read-only view. Contact an administrator to make changes.'}
               </p>
             </div>
-            {admin && (
+            {admin && !isSpreadsheetTemplate && (
               <div className="flex items-center gap-3 shrink-0">
                 <SaveIndicator status={saveStatus} dirty={dirty} />
                 <button
@@ -360,12 +363,22 @@ export default function TemplateEditorPage() {
             )}
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[11px]">
-            <Stat label="Sections" value={stats.liveSections} />
-            <Stat label="Blocks" value={stats.total} />
-            <Stat label="Dynamic" value={stats.dynamic} accent="orange" />
-            <Stat label="Static" value={stats.total - stats.dynamic - stats.removed} accent="slate" />
-            {stats.removed > 0 && (
-              <Stat label="Removed" value={stats.removed} accent="muted" />
+            {isSpreadsheetTemplate ? (
+              <>
+                <InfoChip label="Format" value="XLSX" />
+                <InfoChip label="Required sheet" value="UAT Test Cases" />
+                <InfoChip label="Optional sheet" value="Test Plan" />
+              </>
+            ) : (
+              <>
+                <Stat label="Sections" value={stats.liveSections} />
+                <Stat label="Blocks" value={stats.total} />
+                <Stat label="Dynamic" value={stats.dynamic} accent="orange" />
+                <Stat label="Static" value={stats.total - stats.dynamic - stats.removed} accent="slate" />
+                {stats.removed > 0 && (
+                  <Stat label="Removed" value={stats.removed} accent="muted" />
+                )}
+              </>
             )}
           </div>
         </div>
@@ -377,16 +390,55 @@ export default function TemplateEditorPage() {
       )}
       {/* Closes the sticky header wrapper — sections render below in the same page-shell. */}
 
-      {recordKind === 'test_cases' ? (
-        <div className="rounded-xl border border-dashed border-uipath-line bg-uipath-cloud/30 py-12 text-center">
-          <p className="text-sm text-uipath-slate">
-            Spreadsheet (xlsx) authoring isn't available yet.
-          </p>
-          <p className="mt-2 text-xs text-uipath-muted">
-            For now, the seeded Test Cases template is consumed by the
-            existing xlsx exporter. Block-level authoring lands in a later
-            iteration.
-          </p>
+      {isSpreadsheetTemplate ? (
+        <div className="rounded-xl border border-uipath-line bg-white p-6 shadow-sm">
+          <div className="flex items-start gap-4">
+            <span
+              aria-hidden
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-uipath-success/10 text-uipath-success"
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="8" y1="13" x2="16" y2="13" />
+                <line x1="8" y1="17" x2="16" y2="17" />
+                <line x1="12" y1="13" x2="12" y2="17" />
+              </svg>
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-base font-bold text-uipath-ink">
+                Excel template is ready for Test Case export
+              </h2>
+              <p className="mt-1 max-w-2xl text-sm text-uipath-slate">
+                This uploaded workbook is stored as the Test Cases template. When it is
+                marked active, the exporter writes generated test cases into the
+                <span className="font-semibold text-uipath-ink"> UAT Test Cases</span>
+                {' '}sheet and writes UAT plan content into
+                <span className="font-semibold text-uipath-ink"> Test Plan</span>
+                {' '}when that sheet exists.
+              </p>
+              <div className="mt-4 flex flex-wrap gap-2 text-xs">
+                <Link
+                  to="/templates"
+                  className="inline-flex items-center rounded-md bg-uipath-orange px-3 py-1.5 font-semibold text-white transition hover:bg-uipath-orangeDark"
+                >
+                  Back to templates
+                </Link>
+                <span className="inline-flex items-center rounded-md border border-uipath-line bg-uipath-cloud px-3 py-1.5 text-uipath-slate">
+                  To change layout, upload a revised .xlsx template.
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
       ) : mergedSections.length === 0 ? (
         <div className="rounded-xl border border-dashed border-uipath-line bg-uipath-cloud/30 py-12 text-center text-sm text-uipath-slate">
@@ -539,6 +591,15 @@ function Stat({
     >
       <span className="font-bold">{value}</span>
       <span className="text-uipath-muted">{label.toLowerCase()}</span>
+    </span>
+  );
+}
+
+function InfoChip({ label, value }: { label: string; value: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-uipath-line bg-white px-2.5 py-1 font-medium text-uipath-slate">
+      <span className="text-uipath-muted">{label}</span>
+      <span className="font-bold text-uipath-ink">{value}</span>
     </span>
   );
 }
