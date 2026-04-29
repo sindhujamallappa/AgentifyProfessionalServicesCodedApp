@@ -175,9 +175,9 @@ async function main() {
       name: projectName,
       ownerEmail: 'e2e@agentify.local',
       status: 'active',
-      currentStageKind: 'pdd',
+      currentStageKind: 'add',
       createdAt,
-      inputType: 'pdd_doc',
+      inputType: 'doc',
       sourceFilename: sampleFile ? sampleFile.split('/').pop() : null,
       updatedAt: createdAt,
     },
@@ -190,7 +190,7 @@ async function main() {
   const projectId = inserted.Id;
   logOk(`project Id=${projectId}  name=${projectName}`);
 
-  const stageKinds = ['pdd', 'sdd', 'test_cases', 'code_gen'];
+  const stageKinds = ['add', 'asdd', 'test_cases', 'code_gen'];
   const stageRows = stageKinds.map((kind, i) => ({
     projectId,
     kind,

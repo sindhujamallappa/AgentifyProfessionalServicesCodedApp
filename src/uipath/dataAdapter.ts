@@ -24,6 +24,7 @@ import {
   downloadText,
   getDownloadUrl,
   imageBucketPath,
+  legacyStageContentMdPath,
   listProjectImages,
   rawArtifactPath,
   stageContentJsonPath,
@@ -40,16 +41,19 @@ import {
   type StageRecord,
   type TemplateRecord,
 } from './entities';
+import { getCurrentUserEmail } from '../auth/role';
 import type { TemplateDefinition, TemplateKind } from '../templates/types';
 import type { ParsedDocxSection } from '../templates/parseDocxBlocks';
 import { parseDocxBlocks } from '../templates/parseDocxBlocks';
+import { buildDefaultDefinition } from '../templates/defaultDefinition';
 import { STAGE_ORDER, type StageKind } from '../stages/types';
 
 // ─── API types (mirror lib/api.ts in the reference) ────────────────────────
 
 export type JobStatus = 'uploaded' | 'running' | 'awaiting_review' | 'approved' | 'failed';
 export type UIStageStatus = 'pending' | 'running' | 'awaiting_review' | 'approved' | 'failed';
-export type InputType = 'pdd_doc' | 'video' | 'transcript' | 'meeting_url';
+export type InputType = 'doc' | 'pdf' | 'video' | 'transcript' | 'meeting_url' | 'pdd_doc';
+type UploadFileInputType = 'pdd_doc' | 'video' | 'transcript';
 
 export interface StageSummary {
   id: string;
@@ -226,7 +230,7 @@ function toJob(project: ProjectRecord, stages: StageRecord[]): Job {
     .map(toStageSummary);
   return {
     id: project.Id,
-    input_type: (p.inputType as InputType | undefined) ?? 'pdd_doc',
+    input_type: normalizeInputType(p.inputType, p.sourceFilename) ?? 'doc',
     project_name: project.name,
     source_filename: p.sourceFilename ?? null,
     source_url: p.sourceUrl ?? null,
@@ -369,11 +373,21 @@ async function buildStageOutput(stage: StageRecord): Promise<StageOutput | null>
     } catch (err) {
       console.warn(`[buildStageOutput] failed to load JSON from bucket: ${err}`);
     }
-    try {
-      fullMd = await downloadText(ctx, stageContentMdPath(stage.projectId, stage.kind));
-      haveOutput = true;
-    } catch (err) {
-      // Markdown is a nicety; fall back to the preview on the row.
+    const mdPaths = [
+      stageContentMdPath(stage.projectId, stage.kind),
+      legacyStageContentMdPath(stage.projectId, stage.kind),
+    ].filter((path): path is string => Boolean(path));
+    for (const mdPath of mdPaths) {
+      try {
+        fullMd = await downloadText(ctx, mdPath);
+        haveOutput = true;
+        break;
+      } catch {
+        // Try legacy pdd/sdd markdown paths for existing jobs before falling
+        // back to the preview stored on the row.
+      }
+    }
+    if (!fullMd) {
       fullMd = s.contentMd ?? '';
     }
   } else if (s.contentMd || s.contentJson) {
@@ -477,6 +491,43 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function uniqueRecordIds<T extends { Id?: string | null }>(rows: T[]): string[] {
+  const ids = rows
+    .map((row) => row.Id)
+    .filter((value): value is string => typeof value === 'string' && value.length > 0);
+  return [...new Set(ids)];
+}
+
+async function currentOwnerEmail(): Promise<string> {
+  return (await getCurrentUserEmail()) ?? 'unknown@agentify.local';
+}
+
+function inputTypeForFile(inputType: UploadFileInputType, file: File): InputType {
+  if (inputType !== 'pdd_doc') return inputType;
+  const name = file.name.toLowerCase();
+  if (file.type === 'application/pdf' || name.endsWith('.pdf')) return 'pdf';
+  return 'doc';
+}
+
+function normalizeInputType(
+  value: string | null | undefined,
+  sourceFilename?: string | null,
+): InputType | null {
+  if (value === 'pdd_doc') {
+    return sourceFilename?.toLowerCase().endsWith('.pdf') ? 'pdf' : 'doc';
+  }
+  if (
+    value === 'doc' ||
+    value === 'pdf' ||
+    value === 'video' ||
+    value === 'transcript' ||
+    value === 'meeting_url'
+  ) {
+    return value;
+  }
+  return null;
+}
+
 async function createInitialStages(projectId: string): Promise<StageRecord[]> {
   const repo = getEntityRepo();
   // Parallel inserts: each row carries its `sequence` number, so insertion
@@ -496,20 +547,22 @@ async function createInitialStages(projectId: string): Promise<StageRecord[]> {
 }
 
 export async function uploadFile(
-  inputType: 'pdd_doc' | 'video' | 'transcript',
+  inputType: UploadFileInputType,
   file: File,
   projectName: string,
 ): Promise<{ job_id: string; job: Job }> {
   const repo = getEntityRepo();
   const createdAt = nowIso();
+  const ownerEmail = await currentOwnerEmail();
+  const storedInputType = inputTypeForFile(inputType, file);
   const project = await repo.projects.insert({
     name: projectName,
-    ownerEmail: 'unknown@agentify.local',
+    ownerEmail,
     status: 'active',
-    currentStageKind: 'pdd',
+    currentStageKind: 'add',
     createdAt,
     ...({
-      inputType,
+      inputType: storedInputType,
       sourceFilename: file.name,
       updatedAt: createdAt,
     } as Partial<ProjectRecord>),
@@ -523,7 +576,7 @@ export async function uploadFile(
   const [, , stages] = await Promise.all([
     repo.artifacts.insert({
       projectId: project.Id,
-      kind: inputTypeToArtifactKind(inputType),
+      kind: inputTypeToArtifactKind(storedInputType),
       bucketPath: path,
       mimeType: file.type || 'application/octet-stream',
       sizeBytes: file.size,
@@ -592,11 +645,12 @@ export async function uploadUrl(
 ): Promise<{ job_id: string; job: Job }> {
   const repo = getEntityRepo();
   const createdAt = nowIso();
+  const ownerEmail = await currentOwnerEmail();
   const project = await repo.projects.insert({
     name: projectName,
-    ownerEmail: 'unknown@agentify.local',
+    ownerEmail,
     status: 'active',
-    currentStageKind: 'pdd',
+    currentStageKind: 'add',
     createdAt,
     ...({
       inputType: 'meeting_url',
@@ -764,18 +818,16 @@ export async function restartStage(id: string): Promise<void> {
   })();
 }
 
-// Hard-delete a project and everything under it: child entity rows
+// Delete a project and everything under it: child entity rows
 // (LLMRun + Approval + Artifact + Stage) and every blob under
-// projects/{id}/. Bucket cleanup runs first so a partial failure leaves
-// the entities intact and the user can retry. Order within entities
-// follows FK depth (children before parents) since the entity service
-// does not cascade.
+// projects/{id}/. If the full child purge cannot complete for an older run,
+// remove the project row so the UI still drops it from active job lists.
 export async function deleteJob(id: string): Promise<void> {
   const repo = getEntityRepo();
+  let stageIds: string[] = [];
 
-  // 1. Best-effort bucket purge. If this fails halfway we keep going —
-  //    the entity rows are still around so the user can retry, and the
-  //    listJobs payload will include the row until step 3 succeeds.
+  // 1. Best-effort bucket purge. Storage cleanup should not keep an old job
+  //    visible forever when the user explicitly deletes it.
   try {
     const result = await deleteProjectFiles(defaultBucketContext(), id);
     if (result.failed > 0) {
@@ -787,58 +839,71 @@ export async function deleteJob(id: string): Promise<void> {
     console.warn('[deleteJob] bucket cleanup failed:', err);
   }
 
-  // 2. Walk the entity graph and remove children. Each call is bounded
-  //    by the project's stage count, so for a 4-stage pipeline this is
-  //    a constant number of round trips.
-  const stages = await repo.stages.forProject(id);
-  const stageIds = stages.map((s) => s.Id);
-  if (stageIds.length > 0) {
-    const [llmRunRows, approvalRows, stageArtifactRows] = await Promise.all([
-      Promise.all(stageIds.map((sid) => repo.llmRuns.forStage(sid))).then((groups) =>
-        groups.flat(),
-      ),
-      Promise.all(stageIds.map((sid) => repo.approvals.forStage(sid))).then((groups) =>
-        groups.flat(),
-      ),
-      Promise.all(stageIds.map((sid) => repo.artifacts.forStage(sid))).then((groups) =>
-        groups.flat(),
-      ),
-    ]);
+  try {
+    // 2. Walk the entity graph and remove children. Artifact rows can be
+    //    returned by both forStage() and forProject(), so de-dupe before delete.
+    const stages = await repo.stages.forProject(id);
+    stageIds = uniqueRecordIds(stages);
+    const [llmRunRows, approvalRows, stageArtifactRows, projectArtifactRows] =
+      await Promise.all([
+        stageIds.length > 0
+          ? Promise.all(stageIds.map((sid) => repo.llmRuns.forStage(sid))).then((groups) =>
+              groups.flat(),
+            )
+          : Promise.resolve([] as LLMRunRecord[]),
+        stageIds.length > 0
+          ? Promise.all(stageIds.map((sid) => repo.approvals.forStage(sid))).then((groups) =>
+              groups.flat(),
+            )
+          : Promise.resolve([]),
+        stageIds.length > 0
+          ? Promise.all(stageIds.map((sid) => repo.artifacts.forStage(sid))).then((groups) =>
+              groups.flat(),
+            )
+          : Promise.resolve([] as ArtifactRecord[]),
+        repo.artifacts.forProject(id),
+      ]);
+
     await Promise.all([
-      repo.llmRuns.deleteMany(llmRunRows.map((r) => r.Id)),
-      repo.approvals.deleteMany(approvalRows.map((r) => r.Id)),
-      repo.artifacts.deleteMany(stageArtifactRows.map((r) => r.Id)),
+      repo.llmRuns.deleteMany(uniqueRecordIds(llmRunRows)),
+      repo.approvals.deleteMany(uniqueRecordIds(approvalRows)),
+      repo.artifacts.deleteMany(uniqueRecordIds([...stageArtifactRows, ...projectArtifactRows])),
     ]);
-  }
-  // Project-scoped artifacts (raw uploads) are not tied to a stage.
-  const projectArtifactRows = await repo.artifacts.forProject(id);
-  if (projectArtifactRows.length > 0) {
-    await repo.artifacts.deleteMany(projectArtifactRows.map((r) => r.Id));
-  }
-  if (stageIds.length > 0) {
-    await repo.stages.deleteMany(stageIds);
-  }
 
-  // 3. Finally, the project itself.
-  await repo.projects.delete(id);
+    if (stageIds.length > 0) {
+      await repo.stages.deleteMany(stageIds);
+    }
 
-  invalidateJobsCache();
-  invalidateJobCache(id);
-  for (const sid of stageIds) invalidateStageCache(sid);
+    // 3. Finally, the project itself.
+    await repo.projects.delete(id);
+  } catch (err) {
+    console.warn('[deleteJob] full purge failed; deleting project row only:', err);
+    try {
+      await repo.projects.delete(id);
+    } catch (projectDeleteErr) {
+      const stillExists = await repo.projects.byId(id).catch(() => undefined);
+      if (stillExists) throw projectDeleteErr;
+    }
+  } finally {
+    invalidateJobsCache();
+    invalidateJobCache(id);
+    for (const sid of stageIds) invalidateStageCache(sid);
+  }
 }
 
 export async function cloneJob(id: string): Promise<{ job_id: string }> {
   const original = await getJob(id);
   const repo = getEntityRepo();
   const createdAt = nowIso();
+  const ownerEmail = await currentOwnerEmail();
   const project = await repo.projects.insert({
     name: `${original.project_name ?? 'Project'} (copy)`,
-    ownerEmail: 'unknown@agentify.local',
+    ownerEmail,
     status: 'active',
-    currentStageKind: 'pdd',
+    currentStageKind: 'add',
     createdAt,
     ...({
-      inputType: original.input_type,
+      inputType: normalizeInputType(original.input_type) ?? 'doc',
       sourceFilename: original.source_filename ?? undefined,
       sourceUrl: original.source_url ?? undefined,
       updatedAt: createdAt,
@@ -1240,8 +1305,10 @@ export function subscribeJobEvents(
 function thinkingText(stageKind: string | undefined, elapsedSec: number): string {
   const label = (() => {
     switch (stageKind) {
+      case 'add':
       case 'pdd':
         return 'Drafting the Agent Design Document (ADD)';
+      case 'asdd':
       case 'sdd':
         return 'Drafting the Agentic Solution Design Document (ASDD)';
       case 'test_cases':
@@ -1266,8 +1333,8 @@ function thinkingText(stageKind: string | undefined, elapsedSec: number): string
 
 // ─── helpers ───────────────────────────────────────────────────────────────
 
-function inputTypeToArtifactKind(t: InputType): ArtifactRecord['kind'] {
-  if (t === 'pdd_doc') return 'brd';
+function inputTypeToArtifactKind(t: InputType | UploadFileInputType): ArtifactRecord['kind'] {
+  if (t === 'pdd_doc' || t === 'doc' || t === 'pdf') return 'brd';
   if (t === 'video') return 'video';
   if (t === 'transcript') return 'transcript';
   return 'meeting_url';
@@ -1529,6 +1596,34 @@ export async function loadTemplate(
   return { record, definition };
 }
 
+async function rebuildMissingTemplateDefinition(
+  kind: TemplateKind,
+  record: TemplateRecord,
+  cause: unknown,
+): Promise<TemplateDefinition | null> {
+  if (kind === 'test_cases') return null;
+  console.warn(
+    `[loadActiveTemplate] definition.json missing for active ${kind} template; ` +
+      `rebuilding from ${record.bucketTemplatePath}`,
+    cause,
+  );
+  const ctx = defaultBucketContext();
+  const binary = await downloadArtifact(ctx, record.bucketTemplatePath);
+  const parsedSections = await parseDocxBlocks(binary);
+  const definition = buildDefaultDefinition({
+    name: record.name,
+    kind,
+    sections: parsedSections,
+  });
+  await uploadText(
+    ctx,
+    record.bucketDefinitionPath,
+    JSON.stringify(definition, null, 2),
+    'application/json',
+  );
+  return definition;
+}
+
 /**
  * In-memory cache for `loadActiveTemplate`. The COE rarely changes the active
  * template, but every stage run + every export reads it, so caching the row
@@ -1592,22 +1687,41 @@ export async function loadActiveTemplate(
     }
   }
 
-  let definitionJson: string;
-  try {
-    definitionJson = await downloadText(defaultBucketContext(), record.bucketDefinitionPath);
-  } catch (err) {
-    throw new Error(
-      `Failed to download definition.json for active ${kind} template ` +
-        `(${record.Id}, ${record.bucketDefinitionPath}): ${err instanceof Error ? err.message : err}`,
-    );
-  }
   let definition: TemplateDefinition;
   try {
+    const definitionJson = await downloadText(defaultBucketContext(), record.bucketDefinitionPath);
     definition = JSON.parse(definitionJson) as TemplateDefinition;
   } catch (err) {
-    throw new Error(
-      `definition.json for ${kind} template ${record.Id} is not valid JSON: ${err instanceof Error ? err.message : err}`,
-    );
+    const message = err instanceof Error ? err.message : String(err);
+    const isDownloadFailure =
+      message.includes('Failed to download') ||
+      message.includes('Load failed') ||
+      message.includes('NetworkError') ||
+      message.includes('fetch') ||
+      message.includes('404') ||
+      message.toLowerCase().includes('not found');
+    if (isDownloadFailure) {
+      try {
+        const rebuilt = await rebuildMissingTemplateDefinition(kind, record, err);
+        if (rebuilt) {
+          definition = rebuilt;
+        } else {
+          throw err;
+        }
+      } catch (repairErr) {
+        throw new Error(
+          `Failed to download definition.json for active ${kind} template ` +
+            `(${record.Id}, ${record.bucketDefinitionPath}): ${message}. ` +
+            `Automatic repair failed: ${
+              repairErr instanceof Error ? repairErr.message : repairErr
+            }`,
+        );
+      }
+    } else {
+      throw new Error(
+        `definition.json for ${kind} template ${record.Id} is not valid JSON: ${message}`,
+      );
+    }
   }
   if (definition.schemaVersion !== 1) {
     throw new Error(

@@ -14,7 +14,7 @@ import { asddStageDefinition } from './asdd';
 import { codeGenStageDefinition } from './codeGen';
 import { testCasesStageDefinition } from './testCases';
 import { getStageDefinition, registerStage } from './registry';
-import type { PreviousStageOutput, StageDefinition, StageInput, StageKind } from './types';
+import { normalizeStageKind, type PreviousStageOutput, type StageDefinition, type StageInput, type StageKind } from './types';
 
 let registered = false;
 function ensureRegistered(): void {
@@ -152,6 +152,8 @@ async function runStageInner(stageId: string): Promise<void> {
         console.warn(`[runStage] failed to parse previous output for ${s.kind}:`, err);
       }
       previousOutputs[s.kind as StageKind] = entry;
+      const normalizedKind = normalizeStageKind(s.kind);
+      if (normalizedKind) previousOutputs[normalizedKind] = entry;
     }
 
     input = {

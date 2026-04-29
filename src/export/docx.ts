@@ -367,6 +367,37 @@ function buildHeadingMapFromDefinition(
   return map;
 }
 
+function buildStaticKeysByHeadingFromDefinition(
+  def: TemplateDefinition,
+): Record<string, string[]> {
+  const map: Record<string, string[]> = {};
+  for (const section of def.sections) {
+    for (const block of section.blocks) {
+      if (block.kind !== 'static') continue;
+      const headingKey = `${section.heading.level}|${section.heading.text}`;
+      const list = map[headingKey] ?? [];
+      list.push(`${STATIC_SECTION_KEY_PREFIX}${block.id}`);
+      map[headingKey] = list;
+    }
+  }
+  return map;
+}
+
+function autoStaticKeysForHeading(
+  contentByKey: Map<string, string>,
+  hit: HeadingHit,
+): string[] {
+  const prefix = `${STATIC_SECTION_KEY_PREFIX}auto_${hit.level}_${hit.text}_`;
+  return [...contentByKey.keys()]
+    .filter((key) => key.startsWith(prefix))
+    .sort((a, b) => {
+      const ai = parseInt(a.slice(prefix.length), 10);
+      const bi = parseInt(b.slice(prefix.length), 10);
+      if (Number.isFinite(ai) && Number.isFinite(bi)) return ai - bi;
+      return a.localeCompare(b);
+    });
+}
+
 /** Per-column shell captured from a template data row — used to wrap a
  *  generated cell so width/shading/paragraph alignment all follow template. */
 type CellShell = { tcPr: string; pPr: string };
@@ -423,6 +454,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const IMAGE_REF_IN_MARKDOWN =
   /!\[[^\]]*\]\((image:\/\/([^/\s)"']+)\/([^\s)"']+))\)/g;
+const STATIC_SECTION_KEY_PREFIX = '__static__';
 
 function imageMimeForExt(ext: string): string {
   switch (ext) {
@@ -1292,6 +1324,9 @@ function replaceAddSections(
   const headingMap: Record<string, string> = definition
     ? buildHeadingMapFromDefinition(definition)
     : ADD_HEADING_TO_KEY;
+  const staticKeysByHeading: Record<string, string[]> = definition
+    ? buildStaticKeysByHeadingFromDefinition(definition)
+    : {};
 
   const hits = findBodyHeadings(xml);
   if (hits.length === 0) return xml;
@@ -1306,11 +1341,17 @@ function replaceAddSections(
 
   for (let i = 0; i < hits.length; i++) {
     const hit = hits[i]!;
-    const addKey = headingMap[`${hit.level}|${hit.text}`];
-    if (!addKey) continue;
-    // No content for this key (agent skipped it / partial output) — leave the
-    // template's example content alone rather than blanking it.
-    if (!contentByKey.has(addKey)) continue;
+    const headingKey = `${hit.level}|${hit.text}`;
+    const addKey = headingMap[headingKey];
+    const staticKeys = [
+      ...(staticKeysByHeading[headingKey] ?? []),
+      ...autoStaticKeysForHeading(contentByKey, hit),
+    ].filter((key, index, arr) => contentByKey.has(key) && arr.indexOf(key) === index);
+    const hasDynamicContent = Boolean(addKey && contentByKey.has(addKey));
+    const hasStaticOverride = staticKeys.length > 0;
+    // No content for this heading (agent skipped it / partial output and no
+    // reviewer-edited template text) — leave the template alone.
+    if (!hasDynamicContent && !hasStaticOverride) continue;
 
     // Section ends at the next heading whose level is the same or shallower
     // (closes the current heading's scope).
@@ -1322,8 +1363,28 @@ function replaceAddSections(
       }
     }
 
-    const body = contentByKey.get(addKey) ?? '';
-    if (isDeletedSectionValue(body)) {
+    const staticXml = staticKeys
+      .flatMap((key) => {
+        const value = contentByKey.get(key) ?? '';
+        return isDeletedSectionValue(value) ? [] : bodyMarkdownToXml(value, ctx);
+      })
+      .join('');
+
+    if (!hasDynamicContent) {
+      splices.push({
+        from: staticXml ? hit.pEnd : hit.pStart,
+        to: sectionEnd,
+        replacement: staticXml,
+      });
+      continue;
+    }
+
+    const body = contentByKey.get(addKey!) ?? '';
+    if (isDeletedSectionValue(body) && !hasStaticOverride) {
+      splices.push({ from: hit.pStart, to: sectionEnd, replacement: '' });
+      continue;
+    }
+    if (isDeletedSectionValue(body) && hasStaticOverride && !staticXml) {
       splices.push({ from: hit.pStart, to: sectionEnd, replacement: '' });
       continue;
     }
@@ -1341,9 +1402,12 @@ function replaceAddSections(
     // end as before — there's nothing structural to anchor on.
     const extracted = extractFirstSectionTable(xml, hit.pEnd, sectionEnd);
     const tableTpl = extracted?.tpl;
-    const spliceFrom = extracted ? extracted.absStart : hit.pEnd;
+    const spliceFrom = hasStaticOverride ? hit.pEnd : extracted ? extracted.absStart : hit.pEnd;
 
-    const ooxml = bodyMarkdownToXml(body, ctx, tableTpl).join('');
+    const dynamicXml = isDeletedSectionValue(body)
+      ? ''
+      : bodyMarkdownToXml(body, ctx, tableTpl).join('');
+    const ooxml = hasStaticOverride ? `${staticXml}${dynamicXml}` : dynamicXml;
     splices.push({ from: spliceFrom, to: sectionEnd, replacement: ooxml });
   }
 

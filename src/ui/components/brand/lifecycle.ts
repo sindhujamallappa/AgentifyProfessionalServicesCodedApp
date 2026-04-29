@@ -12,13 +12,13 @@ export type LifecycleStage = {
 
 export const LIFECYCLE_STAGES: LifecycleStage[] = [
   {
-    kind: "pdd",
+    kind: "add",
     label: "Agent Design Document",
     description: "Upload a BRD/SOP, transcript, or video — we draft the ADD.",
     available: true,
   },
   {
-    kind: "sdd",
+    kind: "asdd",
     label: "Agent Solution Design Document",
     description: "Generate the ASDD from the approved ADD.",
     available: true,
@@ -40,11 +40,13 @@ export const LIFECYCLE_STAGES: LifecycleStage[] = [
 ];
 
 export function getStageLabel(kind: string): string {
-  return LIFECYCLE_STAGES.find((s) => s.kind === kind)?.label ?? kind;
+  const normalized = kind === "pdd" ? "add" : kind === "sdd" ? "asdd" : kind;
+  return LIFECYCLE_STAGES.find((s) => s.kind === normalized)?.label ?? kind;
 }
 
 export function nextStage(kind: string): LifecycleStage | null {
-  const idx = LIFECYCLE_STAGES.findIndex((s) => s.kind === kind);
+  const normalized = kind === "pdd" ? "add" : kind === "sdd" ? "asdd" : kind;
+  const idx = LIFECYCLE_STAGES.findIndex((s) => s.kind === normalized);
   if (idx < 0 || idx + 1 >= LIFECYCLE_STAGES.length) return null;
   return LIFECYCLE_STAGES[idx + 1];
 }

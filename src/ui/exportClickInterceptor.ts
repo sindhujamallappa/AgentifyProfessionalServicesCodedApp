@@ -30,7 +30,12 @@ export function installExportClickInterceptor(): () => void {
       const projectLabel = await friendlyProjectLabel(stage.job_id);
       if (format === 'docx') {
         const sections = toDocxSections(stage);
-        const templateKind = kind === 'pdd' ? 'add' : kind === 'sdd' ? 'asdd' : 'generic';
+        const templateKind =
+          kind === 'add' || kind === 'pdd'
+            ? 'add'
+            : kind === 'asdd' || kind === 'sdd'
+              ? 'asdd'
+              : 'generic';
         await downloadStageDocx(`${projectLabel}-${docFilename(kind)}.docx`, {
           documentTitle: documentTitleFor(kind),
           sections,
@@ -64,16 +69,16 @@ export function installExportClickInterceptor(): () => void {
 }
 
 function documentTitleFor(kind: string): string {
-  if (kind === 'pdd') return 'Agent Design Document (ADD)';
-  if (kind === 'sdd') return 'Agentic Solution Design Document (ASDD)';
+  if (kind === 'add' || kind === 'pdd') return 'Agent Design Document (ADD)';
+  if (kind === 'asdd' || kind === 'sdd') return 'Agentic Solution Design Document (ASDD)';
   if (kind === 'test_cases') return 'Test Cases & UAT Plan';
   if (kind === 'code_gen') return 'Build Automation Briefing';
   return 'Agentify Deliverable';
 }
 
 function docFilename(kind: string): string {
-  if (kind === 'pdd') return 'ADD';
-  if (kind === 'sdd') return 'ASDD';
+  if (kind === 'add' || kind === 'pdd') return 'ADD';
+  if (kind === 'asdd' || kind === 'sdd') return 'ASDD';
   if (kind === 'test_cases') return 'TestCases';
   if (kind === 'code_gen') return 'Briefing';
   return 'Deliverable';

@@ -144,14 +144,20 @@ async function queryBy<T extends EntityRecord>(
 
 // Hard-delete by id. Used by deleteJob's full purge path. Like updateOne,
 // the SDK doesn't throw on per-record failure — we surface it.
+const DELETE_RECORD_CHUNK_SIZE = 50;
+
 async function deleteByIds(entityId: string, rowIds: string[]): Promise<void> {
-  if (rowIds.length === 0) return;
+  const uniqueIds = [...new Set(rowIds)].filter(Boolean);
+  if (uniqueIds.length === 0) return;
   const entities = await getEntities();
-  const res = await entities.deleteRecordsById(entityId, rowIds);
-  const fail = res.failureRecords?.[0];
-  if (fail) {
-    const detail = typeof fail === 'object' ? JSON.stringify(fail) : String(fail);
-    throw new Error(`Delete from ${entityId} failed: ${detail}`);
+  for (let i = 0; i < uniqueIds.length; i += DELETE_RECORD_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + DELETE_RECORD_CHUNK_SIZE);
+    const res = await entities.deleteRecordsById(entityId, chunk);
+    const fail = res.failureRecords?.[0];
+    if (fail) {
+      const detail = typeof fail === 'object' ? JSON.stringify(fail) : String(fail);
+      throw new Error(`Delete from ${entityId} failed: ${detail}`);
+    }
   }
 }
 

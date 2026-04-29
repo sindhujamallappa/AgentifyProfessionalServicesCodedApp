@@ -31,7 +31,10 @@ function RouteFallback() {
 
 export function App() {
   return (
-    <BrowserRouter basename={getAppBase()}>
+    <BrowserRouter
+      basename={getAppBase()}
+      future={{ v7_relativeSplatPath: true, v7_startTransition: true }}
+    >
       <div className="min-h-screen flex flex-col">
         <header className="sticky top-0 z-40 border-b border-white/10 bg-uipath-navy text-white shadow-sm">
           <div className="page-shell flex items-center justify-between py-3">

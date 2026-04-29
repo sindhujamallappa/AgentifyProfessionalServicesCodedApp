@@ -1,13 +1,29 @@
-export type StageKind = 'pdd' | 'sdd' | 'test_cases' | 'code_gen';
+export type LegacyStageKind = 'pdd' | 'sdd';
+export type CanonicalStageKind = 'add' | 'asdd' | 'test_cases' | 'code_gen';
+export type StageKind = CanonicalStageKind | LegacyStageKind;
 
-export const STAGE_ORDER: readonly StageKind[] = ['pdd', 'sdd', 'test_cases', 'code_gen'] as const;
+export const STAGE_ORDER: readonly CanonicalStageKind[] = [
+  'add',
+  'asdd',
+  'test_cases',
+  'code_gen',
+] as const;
 
 export const STAGE_LABEL: Record<StageKind, string> = {
+  add: 'ADD',
+  asdd: 'ASDD',
   pdd: 'ADD',
   sdd: 'ASDD',
   test_cases: 'Test Cases',
   code_gen: 'Code Generation',
 };
+
+export function normalizeStageKind(kind: string | null | undefined): CanonicalStageKind | null {
+  if (kind === 'pdd' || kind === 'add') return 'add';
+  if (kind === 'sdd' || kind === 'asdd') return 'asdd';
+  if (kind === 'test_cases' || kind === 'code_gen') return kind;
+  return null;
+}
 
 export type StageStatus =
   | 'pending'

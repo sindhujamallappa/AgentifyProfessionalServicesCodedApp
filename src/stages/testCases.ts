@@ -20,8 +20,8 @@ export const testCasesStageDefinition: StageDefinition = {
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
 
-    const addOutput = input.previousOutputs.pdd;
-    const asddOutput = input.previousOutputs.sdd;
+    const addOutput = input.previousOutputs.add ?? input.previousOutputs.pdd;
+    const asddOutput = input.previousOutputs.asdd ?? input.previousOutputs.sdd;
     if (!addOutput?.contentJson || !asddOutput?.contentJson) {
       throw new Error(
         'Test Cases stage requires approved ADD and ASDD on the same project.',

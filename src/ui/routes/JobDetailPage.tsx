@@ -24,7 +24,7 @@ import { lazy, Suspense } from "react";
 import { subscribeJobEvents } from "@/lib/sse";
 import { pingStageLive } from "@/lib/stageLiveness";
 import { StudioHandoffView } from "@/components/StudioHandoffView";
-import { LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
+import { getStageLabel, LIFECYCLE_STAGES } from "@/components/brand/lifecycle";
 import { getInputTypeLabel } from "@/lib/statusLabels";
 import { formatDuration } from "@/lib/dateFormat";
 import { confirmDeleteJob } from "@/lib/confirms";
@@ -51,9 +51,12 @@ const TestCaseEditor = lazy(() =>
   })),
 );
 
-function PanelFallback() {
+function PanelFallback({ title = "Opening review" }: { title?: string }) {
   return (
     <div className="rounded-lg border border-line2 bg-surface p-6">
+      <div className="mb-4 truncate text-sm font-semibold text-uipath-ink" title={title}>
+        {title}
+      </div>
       <div className="h-4 w-1/3 animate-pulse rounded bg-uipath-line" />
       <div className="mt-3 h-3 w-2/3 animate-pulse rounded bg-uipath-line" />
       <div className="mt-3 h-3 w-1/2 animate-pulse rounded bg-uipath-line" />
@@ -135,6 +138,8 @@ function keepOptimisticRestart(job: Job, guards: Map<string, number>): Job {
 // match a stage `kind` in the backend. Adding a new downloadable
 // stage = add an entry here + extend the kinds array in the Hero.
 const STAGE_DOWNLOAD_LABELS: Record<string, string> = {
+  add: "Download ADD",
+  asdd: "Download ASDD",
   pdd: "Download ADD",
   sdd: "Download ASDD",
   test_cases: "Download Test Case",
@@ -145,11 +150,50 @@ const STAGE_DOWNLOAD_LABELS: Record<string, string> = {
 
 // Labels for the per-stage "view inline draft" buttons in the Hero.
 const STAGE_VIEW_LABELS: Record<string, string> = {
+  add: "View ADD",
+  asdd: "View ASDD",
   pdd: "View ADD",
   sdd: "View ASDD",
   test_cases: "View Test Cases",
   code_gen: "View Studio Handoff",
 };
+
+const STAGE_DOCUMENT_TITLES: Record<string, string> = {
+  add: "Agent Design Document (ADD)",
+  asdd: "Agentic Solution Design Document (ASDD)",
+  pdd: "Agent Design Document (ADD)",
+  sdd: "Agentic Solution Design Document (ASDD)",
+  test_cases: "Test Cases",
+  code_gen: "Studio Handoff",
+};
+
+function runDisplayName(job: Job): string {
+  return job.project_name || job.source_filename || job.source_url || `Run ${job.id.slice(0, 8)}`;
+}
+
+function documentTitleForStage(kind: string | undefined): string {
+  if (!kind) return "Generated Output";
+  return STAGE_DOCUMENT_TITLES[kind] ?? getStageLabel(kind);
+}
+
+function stageKindMatches(actual: string | undefined, expected: string): boolean {
+  if (actual === expected) return true;
+  if (expected === "add") return actual === "pdd";
+  if (expected === "asdd") return actual === "sdd";
+  return false;
+}
+
+function isDocumentStage(kind: string | undefined): boolean {
+  return kind === "add" || kind === "asdd" || kind === "pdd" || kind === "sdd";
+}
+
+function isAddStage(kind: string | undefined): boolean {
+  return kind === "add" || kind === "pdd";
+}
+
+function reviewDocumentTitle(job: Job, kind: string | undefined): string {
+  return `${runDisplayName(job)} - ${documentTitleForStage(kind)}`;
+}
 import "streamdown/styles.css";
 
 export default function JobDetailPage() {
@@ -482,14 +526,26 @@ export default function JobDetailPage() {
   }, [jobId]);
 
   // Refetch trigger: a primitive string of the active row's status +
-  // completion timestamp. Depending on `job?.stages` directly re-ran the
+  // start/completion timestamps. Depending on `job?.stages` directly re-ran the
   // effect every poll tick (new array ref each time) even when nothing
   // about the active stage had changed; this collapses it to a single
   // primitive so the effect only fires when state that actually matters
   // for the StageDetail flips.
   const activeRow = job?.stages.find((s) => s.id === activeStageId);
+  const activeStageForDisplay = (() => {
+    if (!stage) return activeRow ?? null;
+    if (!activeRow || stage.id !== activeRow.id) return stage;
+    if (
+      stage.status !== activeRow.status ||
+      stage.started_at !== activeRow.started_at ||
+      stage.completed_at !== activeRow.completed_at
+    ) {
+      return activeRow;
+    }
+    return stage;
+  })();
   const activeRowVersion = activeRow
-    ? `${activeRow.status}:${activeRow.completed_at ?? ""}`
+    ? `${activeRow.status}:${activeRow.started_at ?? ""}:${activeRow.completed_at ?? ""}`
     : "";
 
   useEffect(() => {
@@ -523,10 +579,10 @@ export default function JobDetailPage() {
   // the running-canvas loader subtitle. Derived from the stage's status
   // and kind; no event feed needed.
   const currentActivity = useMemo(() => {
-    if (!stage) return "";
-    switch (stage.status) {
+    if (!activeStageForDisplay) return "";
+    switch (activeStageForDisplay.status) {
       case "running":
-        return runningSubtitle(stage.kind);
+        return runningSubtitle(activeStageForDisplay.kind);
       case "awaiting_review":
         return "Awaiting your review";
       case "approved":
@@ -536,7 +592,16 @@ export default function JobDetailPage() {
       default:
         return "";
     }
-  }, [stage]);
+  }, [activeStageForDisplay]);
+
+  useEffect(() => {
+    const kind = activeStageForDisplay?.kind;
+    const status = activeStageForDisplay?.status;
+    if (!isDocumentStage(kind) || status === "pending") return;
+    void import("@/components/DocumentEditor")
+      .then((m) => m.preloadDocumentEditorSchema(kind))
+      .catch((err) => console.debug("[JobDetailPage] document editor preload failed:", err));
+  }, [activeStageForDisplay?.kind, activeStageForDisplay?.status]);
 
   // First-load failure: no job state to render. Show a focused error block
   // with retry — this is the only path that fully replaces the workspace.
@@ -571,8 +636,8 @@ export default function JobDetailPage() {
     );
   }
 
-  const status = stage?.status ?? job.status;
-  const hasOutput = Boolean(stage?.output);
+  const processName = runDisplayName(job);
+  const status = activeStageForDisplay?.status ?? job.status;
   const isRunning = status === "running" || status === "uploaded" || status === "pending";
   const isReview = status === "awaiting_review";
   const isApproved = status === "approved";
@@ -711,16 +776,19 @@ export default function JobDetailPage() {
                 <TestCaseEditor stage={stage} readOnly={stage.status === "approved"} />
               </Suspense>
             ) : (
-              <Suspense fallback={<PanelFallback />}>
-                <DocumentEditor stage={stage} readOnly={stage.status === "approved"} />
+              <Suspense fallback={<PanelFallback title={`Opening ${reviewDocumentTitle(job, stage.kind)}`} />}>
+                <DocumentEditor
+                  stage={stage}
+                  readOnly={stage.status === "approved"}
+                  documentTitle={reviewDocumentTitle(job, stage.kind)}
+                />
               </Suspense>
             )
-          ) : stage?.status === "running" ? (
+          ) : activeStageForDisplay?.status === "running" ? (
             <RunningStageCard
-              kind={stage.kind}
-              startedAt={
-                job.stages.find((s) => s.id === stage.id)?.started_at ?? null
-              }
+              kind={activeStageForDisplay.kind}
+              startedAt={activeStageForDisplay.started_at ?? null}
+              processName={processName}
             />
           ) : (
             // Catch-all: stage is awaiting_review/approved but bucket
@@ -729,14 +797,14 @@ export default function JobDetailPage() {
             // Skeleton placeholder — visually distinct from the running
             // card so the user reads it as "data loading", not "agent at
             // work".
-            <StagePlaceholderCard stage={stage} />
+            <StagePlaceholderCard stage={activeStageForDisplay} processName={processName} />
           )}
 
           {/* Extracted images are sourced from the BRD/transcript during
               the PDD ingest step, so they only make sense on the PDD
               stage. SDD and test_cases derive from the approved PDD
               content_json, not the original media. */}
-          {stage?.kind === "pdd" && !isApproved && (
+          {isAddStage(stage?.kind) && !isApproved && (
             <Suspense fallback={null}>
               <ImageGallery jobId={job.id} />
             </Suspense>
@@ -797,7 +865,7 @@ function Hero({
   // Progress derived from the percentage of stages that have been completed
   // up to-and-including the current one.
   const totalSteps = LIFECYCLE_STAGES.length;
-  const currentIdx = LIFECYCLE_STAGES.findIndex((ls) => ls.kind === stage?.kind);
+  const currentIdx = LIFECYCLE_STAGES.findIndex((ls) => stageKindMatches(stage?.kind, ls.kind));
   const stepCount = Math.max(0, currentIdx);
   const progressPct = useMemo(() => {
     // While running: show the progress bar filling up within the current step.
@@ -887,8 +955,8 @@ function Hero({
                 triggers the inline read-only DocumentEditor (or
                 TestCaseEditor) in the body. The currently-viewed stage
                 is shown as visually pressed. */}
-            {(["pdd", "sdd", "test_cases", "code_gen"] as const).map((kind) => {
-              const s = job.stages.find((js) => js.kind === kind);
+            {(["add", "asdd", "test_cases", "code_gen"] as const).map((kind) => {
+              const s = job.stages.find((js) => stageKindMatches(js.kind, kind));
               if (!s) return null;
               // Show a View button for any stage that has produced output
               // (approved OR awaiting_review) AND for the currently-active
@@ -951,8 +1019,8 @@ function Hero({
                 stage detail. Label and URL are picked off the stage
                 kind so adding a new stage just needs an entry in
                 `STAGE_DOWNLOAD_LABELS`. */}
-            {(["pdd", "sdd", "test_cases"] as const).map((kind) => {
-              const s = job.stages.find((js) => js.kind === kind);
+            {(["add", "asdd", "test_cases"] as const).map((kind) => {
+              const s = job.stages.find((js) => stageKindMatches(js.kind, kind));
               if (!s) return null;
               if (s.status !== "approved" && s.status !== "awaiting_review") {
                 return null;
@@ -1269,9 +1337,9 @@ function Hero({
             status color. */}
         <div className="mt-5 flex items-center overflow-x-auto pb-1">
           {LIFECYCLE_STAGES.map((ls, idx) => {
-            const s = job.stages.find((js) => js.kind === ls.kind);
+            const s = job.stages.find((js) => stageKindMatches(js.kind, ls.kind));
             const st = s?.status;
-            const isCur = stage?.kind === ls.kind;
+            const isCur = stageKindMatches(stage?.kind, ls.kind);
             const isRunningChip = st === "running";
             const isReviewChip = st === "awaiting_review";
             const isApprovedChip = st === "approved";
@@ -1302,7 +1370,7 @@ function Hero({
             // pipeline has carried work into this chip.
             const prevKind = idx > 0 ? LIFECYCLE_STAGES[idx - 1]!.kind : null;
             const prevStatus = prevKind
-              ? job.stages.find((js) => js.kind === prevKind)?.status
+              ? job.stages.find((js) => stageKindMatches(js.kind, prevKind))?.status
               : undefined;
             const connectorActive = prevStatus === "approved";
 
@@ -1436,8 +1504,10 @@ function ScrollToTopButton() {
 
 function runningSubtitle(kind: string | undefined): string {
   switch (kind) {
+    case "add":
     case "pdd":
       return "Drafting the Agent Design Document";
+    case "asdd":
     case "sdd":
       return "Drafting the Agent Solution Design Document";
     case "test_cases":
@@ -1460,9 +1530,11 @@ function runningSubtitle(kind: string | undefined): string {
 function RunningStageCard({
   kind,
   startedAt,
+  processName,
 }: {
   kind: string | undefined;
   startedAt: string | null;
+  processName?: string;
 }) {
   const startedAtMs = startedAt ? Date.parse(startedAt) : Date.now();
   const [now, setNow] = useState(() => Date.now());
@@ -1478,7 +1550,12 @@ function RunningStageCard({
         <div className="h-10 w-10 shrink-0 animate-spin rounded-full border-2 border-uipath-line border-t-uipath-orange" />
         <div className="min-w-0 flex-1">
           <h2 className="text-base font-semibold text-uipath-ink">Agent is loading…</h2>
-          <p className="mt-0.5 truncate text-sm text-uipath-muted">{runningSubtitle(kind)}</p>
+          <p
+            className="mt-0.5 truncate text-sm text-uipath-muted"
+            title={processName ? `${runningSubtitle(kind)} for ${processName}` : runningSubtitle(kind)}
+          >
+            {processName ? `${runningSubtitle(kind)} for ${processName}` : runningSubtitle(kind)}
+          </p>
         </div>
         <div className="shrink-0 text-right">
           <div className="text-[10px] font-semibold uppercase tracking-wider text-uipath-muted">
@@ -1525,16 +1602,25 @@ function RunningStageCard({
 //  reads as "data loading", not "agent working".
 // =======================================================================
 
-function StagePlaceholderCard({ stage }: { stage: StageDetail | null }) {
+type StageDisplayInfo = Pick<StageDetail, "kind" | "status" | "error">;
+
+function StagePlaceholderCard({
+  stage,
+  processName,
+}: {
+  stage: StageDisplayInfo | null;
+  processName?: string;
+}) {
   const { title, subtitle, tone } = ((): {
     title: string;
     subtitle: string;
     tone: "loading" | "pending" | "failed";
   } => {
+    const stageTitle = documentTitleForStage(stage?.kind);
     if (!stage) {
       return {
-        title: "Loading stage…",
-        subtitle: "Fetching from the data service",
+        title: processName ? `Loading output for ${processName}…` : "Loading output…",
+        subtitle: "Fetching the active stage from the data service",
         tone: "loading",
       };
     }
@@ -1542,21 +1628,25 @@ function StagePlaceholderCard({ stage }: { stage: StageDetail | null }) {
       case "awaiting_review":
       case "approved":
         return {
-          title: "Loading content…",
-          subtitle: "Fetching the generated draft from storage",
+          title: `Opening ${stageTitle}…`,
+          subtitle: processName
+            ? `Fetching the generated draft for ${processName}`
+            : "Fetching the generated draft from storage",
           tone: "loading",
         };
       case "failed":
         return {
-          title: "Stage failed",
+          title: `${stageTitle} failed`,
           subtitle: stage.error?.slice(0, 200) ?? "Something went wrong. Try restarting the stage.",
           tone: "failed",
         };
       case "pending":
       default:
         return {
-          title: "Waiting to start",
-          subtitle: "This stage will run after the previous one is approved",
+          title: `${stageTitle} is waiting to start`,
+          subtitle: processName
+            ? `This output will run for ${processName} after the previous stage is approved`
+            : "This stage will run after the previous one is approved",
           tone: "pending",
         };
     }

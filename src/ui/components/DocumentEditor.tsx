@@ -68,9 +68,9 @@ type StageSchema = {
   // Keys absent from this map show no number (used for preamble intro cards that
   // share the same section as the key below them).
   sectionNums?: Record<string, string>;
-  // Read-only markdown for static blocks — keyed by `__static__<blockId>`. The
-  // editor renders these inline alongside dynamic keys but suppresses edit
-  // affordances and strips them out before saving content_json.
+  // Markdown for template-sourced blocks — keyed by `__static__<blockId>`.
+  // Reviewers can edit or delete these cards; saved values override the
+  // template seed on reload while the TEMPLATE tag remains visible.
   staticContent?: Record<string, string>;
 };
 
@@ -78,14 +78,6 @@ const STATIC_KEY_PREFIX = "__static__";
 
 function isStaticKey(key: string): boolean {
   return key.startsWith(STATIC_KEY_PREFIX);
-}
-
-function stripStaticKeys(dict: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(dict)) {
-    if (!isStaticKey(k)) out[k] = v;
-  }
-  return out;
 }
 
 function groupRenderKey(group: StageSchema['groups'][number]): string {
@@ -350,6 +342,18 @@ const ASDD_LABELS: Record<string, string> = {
 };
 
 const STAGE_SCHEMAS: Record<string, StageSchema> = {
+  add: {
+    documentTitle: "Agent Design Document (ADD)",
+    groups: ADD_GROUPS,
+    labels: ADD_LABELS,
+    sectionNums: ADD_SECTION_NUMS,
+  },
+  asdd: {
+    documentTitle: "Agentic Solution Design Document (ASDD)",
+    groups: ASDD_GROUPS,
+    labels: ASDD_LABELS,
+    sectionNums: ASDD_SECTION_NUMS,
+  },
   pdd: {
     documentTitle: "Agent Design Document (ADD)",
     groups: ADD_GROUPS,
@@ -555,7 +559,7 @@ function schemaFromDefinition(
   }
 
   return {
-    documentTitle: definition.name || fallbackTitle,
+    documentTitle: fallbackTitle,
     groups,
     labels,
     sectionNums,
@@ -570,32 +574,68 @@ function schemaFromDefinition(
  *      sections that don't match the COE's template.
  *   2. Other stage kinds use the legacy fallback synchronously.
  *
- * For ADD/ASDD we return an EMPTY_DYNAMIC_SCHEMA sentinel while the load
- * is in flight. The editor renders a "Loading template…" placeholder
+ * For ADD/ASDD we return an empty dynamic-schema sentinel while the load
+ * is in flight. The editor renders a process-aware placeholder
  * (handled at the body) instead of generic legacy content.
  */
-const EMPTY_DYNAMIC_SCHEMA: StageSchema = {
-  documentTitle: 'Loading template…',
-  groups: [],
-  labels: {},
-  sectionNums: {},
-  // Non-undefined `staticContent` flags this as a dynamic-schema shape so
-  // the body's `isDynamicSchema` check is true while we're loading and
-  // doesn't briefly fall into legacy renumbering branches.
-  staticContent: {},
-};
+type EditorTemplateKind = "add" | "asdd";
+
+function templateKindForEditorStage(stageKind: string | undefined): EditorTemplateKind | null {
+  if (stageKind === "add" || stageKind === "pdd") return "add";
+  if (stageKind === "asdd" || stageKind === "sdd") return "asdd";
+  return null;
+}
+
+function emptyDynamicSchema(documentTitle: string): StageSchema {
+  return {
+    documentTitle,
+    groups: [],
+    labels: {},
+    sectionNums: {},
+    // Non-undefined `staticContent` flags this as a dynamic-schema shape so
+    // the body's `isDynamicSchema` check is true while we're loading and
+    // doesn't briefly fall into legacy renumbering branches.
+    staticContent: {},
+  };
+}
+
+type DynamicSchemaState = {
+  tplKind: EditorTemplateKind;
+  schema: StageSchema;
+} | null;
+
+export async function preloadDocumentEditorSchema(stageKind: string | undefined): Promise<void> {
+  const tplKind = templateKindForEditorStage(stageKind);
+  if (!tplKind) return;
+  try {
+    await loadActiveTemplateWithParsed(tplKind);
+  } catch {
+    // Preload is opportunistic. The mounted editor still handles the fallback path.
+  }
+}
 
 function useEffectiveSchema(stage: StageDetail): StageSchema {
   const fallback = schemaFor(stage.kind);
-  const tplKind =
-    stage.kind === 'pdd' ? 'add' : stage.kind === 'sdd' ? 'asdd' : null;
-  const [dynamic, setDynamic] = useState<StageSchema | null>(null);
+  const tplKind = templateKindForEditorStage(stage.kind);
+  const emptyDynamic = useMemo(
+    () => emptyDynamicSchema(fallback.documentTitle),
+    [fallback.documentTitle],
+  );
+  const [dynamic, setDynamic] = useState<DynamicSchemaState>(null);
   useEffect(() => {
-    if (!tplKind) return;
+    if (!tplKind) {
+      setDynamic(null);
+      return;
+    }
     let cancelled = false;
+    setDynamic(null);
     loadActiveTemplateWithParsed(tplKind)
       .then((result) => {
-        if (cancelled || !result) return;
+        if (cancelled) return;
+        if (!result) {
+          setDynamic(null);
+          return;
+        }
         // One-shot diagnostic: surface what the parser sees so we can
         // tell whether missing static cards are a parse problem or a
         // render problem. Visible only in browser dev tools.
@@ -621,29 +661,34 @@ function useEffectiveSchema(stage: StageDetail): StageSchema {
           result.parsedSections,
           fallback.documentTitle,
         );
-        if (schema.groups.length === 0) return;
-        setDynamic(schema);
+        if (schema.groups.length === 0) {
+          setDynamic(null);
+          return;
+        }
+        setDynamic({ tplKind, schema });
       })
       .catch(() => {
         // Template fetch failed — fall back to the empty dynamic schema
-        // so the user sees "Loading template…" rather than wrong legacy
-        // sections. A retry on next render will retry the fetch.
+        // so the user sees a process-aware placeholder rather than wrong legacy
+        // sections. A later remount or stage refresh will retry the fetch.
       });
     return () => {
       cancelled = true;
     };
   }, [tplKind, fallback.documentTitle]);
-  if (tplKind) return dynamic ?? EMPTY_DYNAMIC_SCHEMA;
+  if (tplKind) return dynamic?.tplKind === tplKind ? dynamic.schema : emptyDynamic;
   return fallback;
 }
 
 type Props = {
   stage: StageDetail;
   readOnly?: boolean;
+  documentTitle?: string;
 };
 
-export function DocumentEditor({ stage, readOnly = false }: Props) {
+export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props) {
   const schema = useEffectiveSchema(stage);
+  const displayDocumentTitle = documentTitle?.trim() || schema.documentTitle;
 
   // Source of truth = per-section dict. Both the section-by-section flow
   // and the whole-doc editor derive from (and write back to) this map.
@@ -672,6 +717,9 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   const editStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sectionSaveInFlightRef = useRef(false);
   const sectionSaveDrainRef = useRef<Promise<void> | null>(null);
+  const persistedStaticKeysRef = useRef<Set<string>>(
+    new Set(Object.keys(stage.output?.content_json ?? {}).filter(isStaticKey)),
+  );
   const pendingSectionSaveRef = useRef<{
     nextDict: Record<string, string>;
     key: string;
@@ -699,6 +747,12 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     const id = window.setTimeout(preloadSectionEditorAssets, 500);
     return () => window.clearTimeout(id);
   }, []);
+
+  useEffect(() => {
+    persistedStaticKeysRef.current = new Set(
+      Object.keys(stage.output?.content_json ?? {}).filter(isStaticKey),
+    );
+  }, [stage.id, stage.output?.id, stage.output?.version]);
 
   // Pre-resolved content: image:// URLs replaced with signed bucket download URLs.
   const [resolvedContent, setResolvedContent] = useState(content);
@@ -823,6 +877,28 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
 
   // ------------------- Per-section save ---------------------------------
 
+  function persistableContentDict(
+    nextDict: Record<string, string>,
+    keyForStatus: string,
+  ): Record<string, string> {
+    const staticKeysToKeep = new Set(persistedStaticKeysRef.current);
+    if (isStaticKey(keyForStatus)) {
+      staticKeysToKeep.add(keyForStatus);
+      const owningGroup = schema.groups.find((group) => group.keys.includes(keyForStatus));
+      for (const groupKey of owningGroup?.keys ?? []) {
+        if (isStaticKey(groupKey)) staticKeysToKeep.add(groupKey);
+      }
+    }
+
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(nextDict)) {
+      if (!isStaticKey(key) || staticKeysToKeep.has(key)) {
+        out[key] = value;
+      }
+    }
+    return out;
+  }
+
   async function saveSectionDict(
     nextDict: Record<string, string>,
     keyForStatus: string,
@@ -830,7 +906,11 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
     setSectionSaving((prev) => new Set(prev).add(keyForStatus));
     setError(null);
     try {
-      await saveStageOutput(stage.id, stripStaticKeys(nextDict));
+      const persistable = persistableContentDict(nextDict, keyForStatus);
+      await saveStageOutput(stage.id, persistable);
+      for (const key of Object.keys(persistable)) {
+        if (isStaticKey(key)) persistedStaticKeysRef.current.add(key);
+      }
       setSectionSavedAt((prev) => ({ ...prev, [keyForStatus]: new Date() }));
       return true;
     } catch (e) {
@@ -900,10 +980,6 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   }
 
   function startEditing(key: string) {
-    // Static blocks are template-controlled; the review screen surfaces them
-    // for context only. Ignore edit attempts so reviewers can't accidentally
-    // type into a panel whose changes wouldn't persist.
-    if (isStaticKey(key)) return;
     if (sectionTimerRef.current) clearTimeout(sectionTimerRef.current);
     if (editStartTimerRef.current) clearTimeout(editStartTimerRef.current);
     preloadSectionEditorAssets();
@@ -929,11 +1005,13 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
   }
 
   async function deleteSection(key: string, label: string) {
-    if (readOnly || isStaticKey(key)) return;
+    if (readOnly) return;
     if (
       typeof window !== "undefined" &&
       !window.confirm(
-        `Delete "${label}" from this draft? It will be hidden in review and removed from the exported document.`,
+        isStaticKey(key)
+          ? `Delete template text "${label}" from this draft? It will be hidden in review and saved as a template-text override.`
+          : `Delete "${label}" from this draft? It will be hidden in review and removed from the exported document.`,
       )
     ) {
       return;
@@ -1041,8 +1119,9 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
             return !DROP_WHEN_EMPTY.has(key) || value.trim().length > 0;
           },
         );
-        // Static blocks are template-controlled; they don't contribute to
-        // the completion / gap counts that measure LLM-authored work.
+        // Template-sourced static blocks don't contribute to completion / gap
+        // counts that measure LLM-authored work, even though reviewers may edit
+        // or delete them.
         const sectionKeys = visibleKeys.filter(
           (key) => !key.endsWith("_preamble") && !isStaticKey(key),
         );
@@ -1090,8 +1169,11 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line2 bg-gradient-to-r from-uipath-ink via-uipath-ink to-uipath-navyLight px-5 py-4 text-white">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="truncate text-sm font-semibold uppercase tracking-[0.18em] text-white/90">
-                {schema.documentTitle}
+              <h3
+                className="truncate text-sm font-semibold uppercase tracking-[0.18em] text-white/90"
+                title={displayDocumentTitle}
+              >
+                {displayDocumentTitle}
               </h3>
               {allClear ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-uipath-success/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
@@ -1147,7 +1229,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                 <path d="M10.75 2.75a.75.75 0 00-1.5 0v8.614L6.295 8.235a.75.75 0 10-1.09 1.03l4.25 4.5a.75.75 0 001.09 0l4.25-4.5a.75.75 0 00-1.09-1.03l-2.955 3.129V2.75z" />
                 <path d="M3.5 12.75a.75.75 0 00-1.5 0v2.5A2.75 2.75 0 004.75 18h10.5A2.75 2.75 0 0018 15.25v-2.5a.75.75 0 00-1.5 0v2.5c0 .69-.56 1.25-1.25 1.25H4.75c-.69 0-1.25-.56-1.25-1.25v-2.5z" />
               </svg>
-              {stage.kind === "sdd" ? "Download ASDD" : "Download ADD"}
+              {stage.kind === "asdd" || stage.kind === "sdd" ? "Download ASDD" : "Download ADD"}
             </a>
             <div className={`inline-flex items-center gap-1.5 text-xs font-medium px-2 py-1 rounded ${
               headerStatus === "View mode" || headerStatus === "Preview" || headerStatus === "Read-only (approved)"
@@ -1243,7 +1325,7 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
         <div className="min-w-0 space-y-6">
           {isDynamicSchema && schema.groups.length === 0 && (
             <div className="flex items-center justify-center rounded-lg border border-dashed border-uipath-line bg-surface px-4 py-12 text-sm text-uipath-muted">
-              Loading template…
+              Preparing review for {displayDocumentTitle}…
             </div>
           )}
           {visibleGroups.map(({ group, visibleKeys, gaps, placeholders, completed, sectionKeys }) => {
@@ -1448,9 +1530,9 @@ export function DocumentEditor({ stage, readOnly = false }: Props) {
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
                             <span className="text-[11px] text-uipath-muted">
-                              {isStatic ? "" : saving ? "Saving…" : savedAt ? `Saved ${savedAt.toLocaleTimeString()}` : ""}
+                              {saving ? "Saving…" : savedAt ? `Saved ${savedAt.toLocaleTimeString()}` : ""}
                             </span>
-                            {!readOnly && !isStatic && !anyEditing && (
+                            {!readOnly && !anyEditing && (
                               <>
                                 <button
                                   type="button"
@@ -1573,11 +1655,11 @@ function normalize(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of Object.keys(schema.labels)) {
-    // Static blocks are sourced from the active template's parsed content,
-    // not from stage.content_json. If we normalize them here, undefined
-    // stage values overwrite schema.staticContent with "", and the review
-    // page hides the template boilerplate entirely.
-    if (isStaticKey(key)) continue;
+    const hasStoredValue = Object.prototype.hasOwnProperty.call(obj, key);
+    // Template-sourced blocks seed from schema.staticContent, but reviewer
+    // edits/deletions are persisted in content_json and should override that
+    // seed on refresh.
+    if (isStaticKey(key) && !hasStoredValue) continue;
     const v = obj[key];
     out[key] = typeof v === "string" ? v : v == null ? "" : JSON.stringify(v);
   }

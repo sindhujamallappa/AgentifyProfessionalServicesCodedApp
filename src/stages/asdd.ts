@@ -15,7 +15,7 @@ import { sanitizeMermaidMarkdown } from '../shared/mermaid';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
 export const asddStageDefinition: StageDefinition = {
-  kind: 'sdd',
+  kind: 'asdd',
   label: 'ASDD',
   requiresApproval: true,
   outputFormat: 'docx',
@@ -23,7 +23,7 @@ export const asddStageDefinition: StageDefinition = {
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
 
-    const addOutput = input.previousOutputs.pdd;
+    const addOutput = input.previousOutputs.add ?? input.previousOutputs.pdd;
     if (!addOutput?.contentJson) {
       throw new Error('ASDD stage requires an approved ADD on the same project.');
     }
@@ -133,8 +133,8 @@ export const asddStageDefinition: StageDefinition = {
       `[asdd] merged: filledKeys=${filledKeys}/${ASDD_SECTION_KEYS.length}  mdLen=${contentMd.length}  jsonLen=${contentJsonStr.length}  chunks=${completions.length}  tokens=in${totalIn}/out${totalOut}  ${totalMs}ms`,
     );
 
-    const mdPath = stageContentMdPath(input.projectId, 'sdd');
-    const jsonPath = stageContentJsonPath(input.projectId, 'sdd');
+    const mdPath = stageContentMdPath(input.projectId, 'asdd');
+    const jsonPath = stageContentJsonPath(input.projectId, 'asdd');
     await uploadText(
       { bucketId: ctx.bucketId, folderId: ctx.folderId },
       mdPath,

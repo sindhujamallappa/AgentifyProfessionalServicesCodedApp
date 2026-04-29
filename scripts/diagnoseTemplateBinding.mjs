@@ -128,16 +128,21 @@ async function main() {
   console.log(`  Name:      ${projectRow.name}`);
   console.log(`  Created:   ${projectRow.createdAt}`);
 
-  /* 3. The pdd stage's content.json */
-  const stageRes = await entities.queryRecordsById(stageEntityId, {
-    filterGroup: { queryFilters: [eq('projectId', projectRow.Id), eq('kind', 'pdd')] },
+  /* 3. The ADD stage's content.json */
+  let stageRes = await entities.queryRecordsById(stageEntityId, {
+    filterGroup: { queryFilters: [eq('projectId', projectRow.Id), eq('kind', 'add')] },
   });
+  if ((stageRes.items?.length ?? 0) === 0) {
+    stageRes = await entities.queryRecordsById(stageEntityId, {
+      filterGroup: { queryFilters: [eq('projectId', projectRow.Id), eq('kind', 'pdd')] },
+    });
+  }
   const pddStage = stageRes.items?.[0];
   if (!pddStage) {
-    console.log('  No pdd stage on this project — has the ADD run completed?');
+    console.log('  No ADD stage on this project — has the ADD run completed?');
     return;
   }
-  console.log(`\n=== pdd stage ===`);
+  console.log(`\n=== ADD stage ===`);
   console.log(`  Id:        ${pddStage.Id}`);
   console.log(`  Status:    ${pddStage.status}`);
   console.log(`  Output:    ${pddStage.outputBucketPath}`);

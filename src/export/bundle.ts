@@ -18,8 +18,8 @@ export async function buildCodeGenBundle(
   const zip = new JSZip();
   const job = await getJob(jobId);
 
-  const addStage = job.stages.find((s) => s.kind === 'pdd');
-  const asddStage = job.stages.find((s) => s.kind === 'sdd');
+  const addStage = job.stages.find((s) => s.kind === 'add' || s.kind === 'pdd');
+  const asddStage = job.stages.find((s) => s.kind === 'asdd' || s.kind === 'sdd');
   const testsStage = job.stages.find((s) => s.kind === 'test_cases');
   const codeGenStage = job.stages.find((s) => s.kind === 'code_gen');
 

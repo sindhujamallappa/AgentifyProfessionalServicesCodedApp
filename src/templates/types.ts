@@ -24,8 +24,8 @@ export type TemplateKind = 'add' | 'asdd' | 'test_cases';
  * Returns null for stages that have no template (code_gen).
  */
 export function templateKindForStage(stage: StageKind): TemplateKind | null {
-  if (stage === 'pdd') return 'add';
-  if (stage === 'sdd') return 'asdd';
+  if (stage === 'pdd' || stage === 'add') return 'add';
+  if (stage === 'sdd' || stage === 'asdd') return 'asdd';
   if (stage === 'test_cases') return 'test_cases';
   return null;
 }

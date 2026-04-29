@@ -26,7 +26,7 @@ const MAX_SOURCE_CHARS = 60_000;
 const MAX_PROMPT_CHARS = MAX_SOURCE_CHARS;
 
 export const addStageDefinition: StageDefinition = {
-  kind: 'pdd',
+  kind: 'add',
   label: 'ADD',
   requiresApproval: true,
   outputFormat: 'docx',
@@ -210,8 +210,8 @@ export const addStageDefinition: StageDefinition = {
     // Data Fabric MULTILINE_TEXT fields are capped at 10,000 chars. Park the
     // full JSON + markdown in the Storage Bucket and keep only a lightweight
     // reference (+ a head preview) on the Stage row.
-    const mdPath = stageContentMdPath(input.projectId, 'pdd');
-    const jsonPath = stageContentJsonPath(input.projectId, 'pdd');
+    const mdPath = stageContentMdPath(input.projectId, 'add');
+    const jsonPath = stageContentJsonPath(input.projectId, 'add');
     await uploadText(
       { bucketId: ctx.bucketId, folderId: ctx.folderId },
       mdPath,

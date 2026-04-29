@@ -24,14 +24,14 @@ type JobStatus = Job["status"];
 type JobListHighlight = "all" | "in_progress" | JobStatus;
 
 // Column = stage kind. Order matches the pipeline.
-const COLUMN_ORDER: string[] = ["pdd", "sdd", "test_cases", "code_gen"];
+const COLUMN_ORDER: string[] = ["add", "asdd", "test_cases", "code_gen"];
 
 const COLUMN_META: Record<
   string,
   { label: string; accent: string; short: string; sublabel: string }
 > = {
-  pdd: { label: "ADD", accent: "bg-uipath-navy", short: "ADD", sublabel: "Design draft" },
-  sdd: { label: "ASDD", accent: "bg-uipath-orange", short: "ASDD", sublabel: "Solution design" },
+  add: { label: "ADD", accent: "bg-uipath-navy", short: "ADD", sublabel: "Design draft" },
+  asdd: { label: "ASDD", accent: "bg-uipath-orange", short: "ASDD", sublabel: "Solution design" },
   test_cases: { label: "Test Cases", accent: "bg-uipath-success", short: "TEST", sublabel: "Validation" },
   code_gen: { label: "Code Gen", accent: "bg-uipath-ink", short: "CODE", sublabel: "Studio handoff" },
 };
@@ -49,9 +49,9 @@ const PER_COLUMN_VISIBLE_LIMIT = 100;
 function currentStageKind(job: Job): string {
   const sorted = [...job.stages].sort((a, b) => a.order - b.order);
   const active = sorted.find((s) => s.status !== "approved");
-  if (active) return active.kind;
+  if (active) return normalizeStageKind(active.kind);
   const last = sorted[sorted.length - 1];
-  return last?.kind ?? COLUMN_ORDER[0];
+  return normalizeStageKind(last?.kind) ?? COLUMN_ORDER[0];
 }
 
 type Props = {
@@ -72,8 +72,8 @@ export function KanbanBoard({
     // doesn't re-parse on every comparison (sort is O(N log N)).
     type Bucket = { j: Job; t: number };
     const buckets: Record<string, Bucket[]> = {
-      pdd: [],
-      sdd: [],
+      add: [],
+      asdd: [],
       test_cases: [],
       code_gen: [],
     };
@@ -84,8 +84,8 @@ export function KanbanBoard({
       target.push({ j, t });
     }
     const out: Record<string, Job[]> = {
-      pdd: [],
-      sdd: [],
+      add: [],
+      asdd: [],
       test_cases: [],
       code_gen: [],
     };
@@ -338,7 +338,7 @@ function KanbanCard({
 
         <div className="mt-1.5 flex items-center gap-1 flex-wrap">
           {LIFECYCLE_STAGES.map((ls) => {
-            const stage = job.stages.find((s) => s.kind === ls.kind);
+            const stage = job.stages.find((s) => normalizeStageKind(s.kind) === ls.kind);
             return (
               <StagePill
                 key={ls.kind}
@@ -576,7 +576,7 @@ function HoverDetail({
           No pill icons here; status is already visible on the card. */}
       <ul className="mt-2 space-y-1.5">
         {LIFECYCLE_STAGES.map((ls) => {
-          const stage = job.stages.find((s) => s.kind === ls.kind);
+          const stage = job.stages.find((s) => normalizeStageKind(s.kind) === ls.kind);
           const status: StageStatus = stage?.status ?? "pending";
           return (
             <li
@@ -618,8 +618,8 @@ const STAGE_DETAIL_TONE: Record<StageStatus, string> = {
 
 function EmptyColumn({ kind }: { kind: string }) {
   const hint: Record<string, string> = {
-    pdd: "No runs currently in the ADD stage.",
-    sdd: "No runs currently in the ASDD stage.",
+    add: "No runs currently in the ADD stage.",
+    asdd: "No runs currently in the ASDD stage.",
     test_cases: "No runs currently in the Test Cases stage.",
     code_gen: "No completed runs yet.",
   };
@@ -633,11 +633,17 @@ function EmptyColumn({ kind }: { kind: string }) {
 // ---------- Helpers ---------------------------------------------------
 
 function shortLabel(kind: string): string {
-  if (kind === "pdd") return "ADD";
-  if (kind === "sdd") return "ASDD";
+  if (kind === "add" || kind === "pdd") return "ADD";
+  if (kind === "asdd" || kind === "sdd") return "ASDD";
   if (kind === "test_cases") return "Test";
   if (kind === "code_gen") return "Code";
   return kind;
+}
+
+function normalizeStageKind(kind: string | undefined): string {
+  if (kind === "pdd" || kind === "add") return "add";
+  if (kind === "sdd" || kind === "asdd") return "asdd";
+  return kind ?? "add";
 }
 
 function stageDetailLabel(stage: StageSummary | undefined, status: StageStatus): string {

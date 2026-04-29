@@ -44,7 +44,7 @@ const SCHEMAS = [
       { fieldName: 'name', type: STR, isRequired: true },
       { fieldName: 'ownerEmail', type: STR, isRequired: true },
       { fieldName: 'status', type: STR, isRequired: true, defaultValue: 'active' },
-      { fieldName: 'currentStageKind', type: STR, isRequired: true, defaultValue: 'pdd' },
+      { fieldName: 'currentStageKind', type: STR, isRequired: true, defaultValue: 'add' },
       { fieldName: 'createdAt', type: DT, isRequired: true },
     ],
   },
@@ -52,7 +52,7 @@ const SCHEMAS = [
     envKey: 'VITE_UIPATH_ENTITY_STAGE_ID',
     name: 'AgentifyStage',
     displayName: 'Agentify Stage',
-    description: 'A single stage instance within a project (pdd | sdd | test_cases | code_gen).',
+    description: 'A single stage instance within a project (add | asdd | test_cases | code_gen).',
     fields: [
       { fieldName: 'projectId', type: STR, isRequired: true },
       { fieldName: 'kind', type: STR, isRequired: true },

@@ -31,6 +31,7 @@ export default function HomePage() {
   // We intentionally only gate on ADD for now — ASDD/Test Cases stages will
   // join the gate when their runtime paths migrate to the template system.
   const [templatesReady, setTemplatesReady] = useState<boolean | null>(null);
+  const [templateError, setTemplateError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -38,14 +39,12 @@ export default function HomePage() {
       .then((active) => {
         if (cancelled) return;
         setTemplatesReady(active !== null);
+        setTemplateError(null);
       })
       .catch((err) => {
         if (cancelled) return;
-        console.warn('[home] active template check failed', err);
-        // Transient SDK / network errors shouldn't block the new-job form;
-        // if it really is misconfigured, the stage runner will throw a
-        // clear error at run time.
-        setTemplatesReady(true);
+        setTemplateError(err instanceof Error ? err.message : String(err));
+        setTemplatesReady(false);
       });
     return () => {
       cancelled = true;
@@ -263,7 +262,7 @@ export default function HomePage() {
                   </span>
                 </div>
                 {templatesReady === false ? (
-                  <TemplatesNotConfiguredNotice />
+                  <TemplatesNotConfiguredNotice detail={templateError} />
                 ) : (
                   <UploadForm />
                 )}
@@ -357,7 +356,7 @@ export default function HomePage() {
 
 // ---------- Empty-state: no active template configured --------------------
 
-function TemplatesNotConfiguredNotice() {
+function TemplatesNotConfiguredNotice({ detail }: { detail?: string | null }) {
   return (
     <div className="flex flex-col items-center justify-center py-8 text-center">
       <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-uipath-orange/10">
@@ -382,10 +381,15 @@ function TemplatesNotConfiguredNotice() {
         Templates not configured
       </h3>
       <p className="mt-2 max-w-sm text-sm text-uipath-slate">
-        No active company template is configured for ADD. Please reach out to
-        your administrator to set up the company-wide template before starting
-        a new job.
+        The active ADD template is missing or cannot load its definition file.
+        Please repair or reactivate the company-wide template before starting a
+        new job.
       </p>
+      {detail ? (
+        <p className="mt-3 max-w-md break-words rounded-md border border-uipath-line bg-white px-3 py-2 text-left text-[11px] text-uipath-muted">
+          {detail}
+        </p>
+      ) : null}
       <p className="mt-3 text-[11px] uppercase tracking-wider text-uipath-muted">
         Admins · Templates → ADD → Set as active
       </p>

@@ -19,8 +19,8 @@ export const codeGenStageDefinition: StageDefinition = {
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
 
-    const add = input.previousOutputs.pdd?.contentJson ?? {};
-    const asdd = input.previousOutputs.sdd?.contentJson ?? {};
+    const add = (input.previousOutputs.add ?? input.previousOutputs.pdd)?.contentJson ?? {};
+    const asdd = (input.previousOutputs.asdd ?? input.previousOutputs.sdd)?.contentJson ?? {};
 
     yield { type: 'section_started', name: 'briefing', index: 0, total: 1 };
 

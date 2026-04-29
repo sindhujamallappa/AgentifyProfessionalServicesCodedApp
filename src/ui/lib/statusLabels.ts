@@ -59,6 +59,8 @@ export function getStatusMeta(status: string): StatusMeta {
 }
 
 const INPUT_TYPE_LABELS: Record<Job["input_type"], string> = {
+  doc: "Word Document",
+  pdf: "PDF Document",
   pdd_doc: "BRD/SOP Document",
   video: "Video Recording",
   transcript: "Transcript",

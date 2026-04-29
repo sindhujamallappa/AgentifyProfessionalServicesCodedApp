@@ -31,7 +31,7 @@ const ENTITY_SPECS = [
       { fieldName: 'name', type: STR, isRequired: true },
       { fieldName: 'ownerEmail', type: STR, isRequired: true },
       { fieldName: 'status', type: STR, isRequired: true, defaultValue: 'active' },
-      { fieldName: 'currentStageKind', type: STR, isRequired: true, defaultValue: 'pdd' },
+      { fieldName: 'currentStageKind', type: STR, isRequired: true, defaultValue: 'add' },
       { fieldName: 'createdAt', type: DT, isRequired: true },
       { fieldName: 'inputType', type: STR },
       { fieldName: 'sourceFilename', type: STR },

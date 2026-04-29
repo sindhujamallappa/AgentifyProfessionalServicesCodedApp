@@ -39,6 +39,20 @@ function assertSafeSegment(segment: string, kind: string): void {
   }
 }
 
+type StageBucketKind = StageKind | 'add' | 'asdd';
+
+function stageBucketSegment(kind: StageBucketKind): string {
+  if (kind === 'pdd') return 'add';
+  if (kind === 'sdd') return 'asdd';
+  return kind;
+}
+
+function legacyStageBucketSegment(kind: StageBucketKind): string | null {
+  if (kind === 'pdd' || kind === 'add') return 'pdd';
+  if (kind === 'sdd' || kind === 'asdd') return 'sdd';
+  return null;
+}
+
 export function rawArtifactPath(projectId: string, artifactId: string, filename: string): string {
   assertSafeSegment(projectId, 'projectId');
   assertSafeSegment(artifactId, 'artifactId');
@@ -46,10 +60,10 @@ export function rawArtifactPath(projectId: string, artifactId: string, filename:
   return `projects/${projectId}/raw/${artifactId}/${filename}`;
 }
 
-export function stageOutputPath(projectId: string, kind: StageKind, filename: string): string {
+export function stageOutputPath(projectId: string, kind: StageBucketKind, filename: string): string {
   assertSafeSegment(projectId, 'projectId');
   assertSafeSegment(filename, 'filename');
-  return `projects/${projectId}/stages/${kind}/output/${filename}`;
+  return `projects/${projectId}/stages/${stageBucketSegment(kind)}/output/${filename}`;
 }
 
 export function codeGenBundlePath(projectId: string, filename: string): string {
@@ -129,12 +143,18 @@ export async function downloadText(ctx: BucketContext, path: string): Promise<st
   return await blob.text();
 }
 
-export function stageContentMdPath(projectId: string, kind: StageKind): string {
-  return `projects/${projectId}/stages/${kind}/output/content.md`;
+export function stageContentMdPath(projectId: string, kind: StageBucketKind): string {
+  return `projects/${projectId}/stages/${stageBucketSegment(kind)}/output/content.md`;
 }
 
-export function stageContentJsonPath(projectId: string, kind: StageKind): string {
-  return `projects/${projectId}/stages/${kind}/output/content.json`;
+export function stageContentJsonPath(projectId: string, kind: StageBucketKind): string {
+  return `projects/${projectId}/stages/${stageBucketSegment(kind)}/output/content.json`;
+}
+
+export function legacyStageContentMdPath(projectId: string, kind: StageBucketKind): string | null {
+  const legacy = legacyStageBucketSegment(kind);
+  if (!legacy || legacy === stageBucketSegment(kind)) return null;
+  return `projects/${projectId}/stages/${legacy}/output/content.md`;
 }
 
 // Reconstructs the bucket path for an image from its filename. Note the
