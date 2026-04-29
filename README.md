@@ -1,258 +1,384 @@
-# Agentify Professional Services
+# Agentify Professional Services Coded App
 
-UiPath Managed Coded App that turns process inputs (BRD/SOP, walkthrough video, transcript, meeting URL) into ready-to-build UiPath automation artifacts via an Agentic AI pipeline.
+Browser-only UiPath Coded App for generating delivery artifacts from process
+inputs. The app uploads a BRD/SOP or transcript, runs a template-driven LLM
+pipeline, lets the user review/edit/approve each stage, and exports Word,
+Excel, and Studio handoff artifacts.
+
+There is no application server in this repo. The deployed SPA runs in the
+user's browser and talks directly to UiPath Data Service, Storage Buckets, and
+LLM Gateway through the UiPath TypeScript SDK plus `fetch`.
 
 ## Pipeline
 
+```text
+Upload source -> ADD -> ASDD -> Test Cases -> Code Generation
+                 docx    docx     xlsx         Studio handoff bundle
 ```
-Input  →  ADD  →  ASDD  →  Test Cases  →  Code Gen
-         (PDD)            (functional + UAT)   (Studio handoff)
-```
 
-Each stage is browser-driven: an LLM call (UiPath LLM Gateway → Claude Opus by default) generates the stage's structured JSON + markdown output, the user reviews and approves it inline, then the next stage runs. Stages can also be restarted on failure.
+Stage behavior:
 
-## Stack
+- `ADD`: reads the uploaded BRD/SOP/transcript, loads the active ADD template,
+  sends template dynamic blocks to LLM Gateway in chunks, stores generated JSON
+  and Markdown, and waits for user approval.
+- `ASDD`: requires approved ADD, loads the active ASDD template, injects UiPath
+  skill catalog and solution-pattern rules, chunks dynamic blocks, and waits for
+  approval.
+- `Test Cases`: requires approved ADD and ASDD plus an active Test Cases Excel
+  template. It generates structured test case JSON and exports to `.xlsx`.
+- `Code Generation`: no LLM call. It writes a concise Studio handoff prompt and
+  packages ADD.docx, ASDD.docx, TestCases.xlsx, briefing.md, and project.json.
 
-- **Vite + React 18 + TypeScript** SPA, no backend.
-- **State persistence**: UiPath Data Fabric Entities (Project / Stage / Artifact / Approval / LLMRun).
-- **Blob storage**: UiPath Storage Buckets (raw uploads, stage output JSON + Markdown, generated images).
-- **LLM**: UiPath LLM Gateway, configurable model (defaults to `anthropic.claude-opus-4-7`).
-- **Markdown rendering**: `streamdown` (which bundles `remark-gfm`, `rehype-sanitize`, `rehype-harden`).
-- **Editing**: CodeMirror 6 + `@uiw/react-md-editor` (lazy-loaded).
-- **Diagrams**: `mermaid` (lazy-loaded).
-- **Export**: `docx` for Word, `exceljs` for Excel, `jszip` for the Studio bundle.
-- **Source extraction**: `mammoth` (.docx), `pdfjs-dist` (.pdf), inline transcript/text.
+Approving a stage starts the next stage in the browser. If the browser tab is
+closed or refreshed during generation, the running stage can become orphaned;
+the UI detects stale running stages and lets the user restart them.
 
-The app talks to UiPath directly via the official `@uipath/uipath-typescript` SDK — no proxy backend, no `/api/*` routes.
-
-## Architecture
-
-The app is a single-page React bundle that the user's browser loads from UiPath Apps and that talks straight to the tenant's Data Fabric, Buckets, and LLM Gateway via the SDK. There is no application server in between.
+## Runtime Architecture
 
 ```mermaid
 flowchart LR
   User((User))
 
-  subgraph Browser["Browser — Vite SPA"]
-    direction TB
-    Routes["Routes<br/>HomePage · JobsPage · JobDetailPage"]
-    Stages["Stage Runners<br/>ADD → ASDD → Test Cases → Code Gen"]
-    Adapter["Data Adapter<br/>cache + invalidation + polling"]
+  subgraph Browser["Browser - React Coded App"]
+    UI["Routes and Review UI"]
+    Stages["Stage runners"]
+    Adapter["Data adapter cache"]
     SDK["@uipath/uipath-typescript SDK"]
-    JobImage["JobImage<br/>image:// resolver"]
-
-    Routes --> Adapter
-    Stages --> Adapter
-    Adapter --> SDK
-    Routes --> JobImage
-    JobImage --> SDK
+    Exports["DOCX/XLSX/ZIP exporters"]
   end
 
-  subgraph UiPath["UiPath Cloud — managed tenant"]
-    direction TB
-    Apps["UiPath Apps<br/>hosts the bundle"]
-
-    subgraph DataFabric["Data Fabric — Entities"]
-      direction TB
-      ProjectE["Project"]
-      StageE["Stage"]
-      ArtifactE["Artifact"]
-      ApprovalE["Approval"]
-      LLMRunE["LLMRun"]
-    end
-
-    subgraph Buckets["Storage Buckets"]
-      direction TB
-      Raw["projects/JOB/raw/<br/>uploaded source + extracted images"]
-      Output["projects/JOB/stages/KIND/output/<br/>content.json + content.md"]
-      Bundle["projects/JOB/stages/code_gen/bundle/<br/>Studio handoff zip"]
-    end
-
-    LLM["LLM Gateway<br/>anthropic.claude-opus-4-7"]
-    end
-
-  Studio["UiPath Studio<br/>uipath-studio:// deep link"]
-
-  User -- loads --> Apps
-  Apps -. serves bundle .-> Browser
-  SDK <-- "Entities CRUD" --> DataFabric
-  SDK <-- "uploadFile / getReadUri" --> Buckets
-  Stages -- "chat completions" --> LLM
-  Routes -- "Open in Studio" --> Studio
-
-  classDef uipath fill:#FFE4D6,stroke:#FA4616,color:#172125
-  classDef browser fill:#E6F2F8,stroke:#0E40A8,color:#172125
-  class Apps,DataFabric,Buckets,LLM,ProjectE,StageE,ArtifactE,ApprovalE,LLMRunE,Raw,Output,Bundle uipath
-  class Routes,Stages,Adapter,SDK,JobImage browser
-```
-
-### UiPath components used
-
-| Component | What it stores / does | Where it shows up in code |
-|---|---|---|
-| **UiPath Apps** | Hosts the built SPA, injects tenant identity via meta tags so the SDK auto-authenticates without env vars in production. | `src/main.tsx`, `src/uipath/client.ts` |
-| **Data Fabric — Entities** | Five entities (`Project`, `Stage`, `Artifact`, `Approval`, `LLMRun`) hold metadata + small previews. Job status is derived from the stage rows at read time. Provisioned by `npm run provision:entities`. | `src/uipath/entities.ts`, `scripts/provisionEntities.mjs` |
-| **Storage Buckets** | Holds anything bigger than 10 KB (Data Fabric `MULTILINE_TEXT` cap): the raw uploaded BRD/transcript/video, extracted screenshots, the per-stage `content.json` + `content.md`, the Studio handoff zip. Path layout is `/projects/JOB/raw/...`, `/projects/JOB/stages/KIND/output/...`, `/projects/JOB/stages/code_gen/bundle/...`. | `src/uipath/buckets.ts` |
-| **LLM Gateway** | Tenant-scoped chat-completions endpoint. Used by ADD, ASDD, and Test Cases stage runners (Code Gen short-circuits the LLM path and writes a static Studio handoff brief). Default model `anthropic.claude-opus-4-7`, overridable via `VITE_UIPATH_LLM_MODEL`. Each call is audited as an `LLMRun` row (model, prompt version, in/out tokens, latency). | `src/uipath/llmGateway.ts`, `src/stages/*.ts` |
-| **UiPath Studio** | Endpoint of the Code Gen handoff. The SPA opens `uipath-studio://open?stage=...` and falls back to a "Download bundle" link if the protocol handler isn't registered. | `src/uipath/dataAdapter.ts` (`openStageInStudio`), `src/ui/components/StudioHandoffView.tsx` |
-
-### Per-stage data flow (one slice of the pipeline)
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant U as User (Browser)
-  participant SR as Stage Runner
-  participant DF as Data Fabric
-  participant B as Storage Bucket
-  participant L as LLM Gateway
-
-  U->>SR: Approve previous stage
-  SR->>DF: Update Stage.status = "running"
-  SR->>B: Read prior stage output (content.md / .json)
-  SR->>L: Chat completions (system + user prompt)
-  L-->>SR: Structured JSON + markdown
-  SR->>B: Upload content.json + content.md
-  SR->>DF: Update Stage row (outputBucketPath, contentMd preview, version++)
-  Note right of SR: invalidate getStage / getJob / listJobs caches
-  loop every 4s (visibility-aware)
-    U->>DF: subscribeJobEvents tick → getJob
-    U->>B: getStage → bucket download (skipped on (id,version) cache hit)
+  subgraph UiPath["UiPath Cloud"]
+    Apps["UiPath Apps hosting"]
+    DS["Data Service entities"]
+    Bucket["Storage Bucket"]
+    LLM["LLM Gateway"]
+    Studio["UiPath Studio"]
   end
-  U-->>U: Re-render with new draft
-  U->>SR: Approve / Reject
+
+  User --> Apps
+  Apps --> Browser
+  UI --> Adapter
+  Stages --> Adapter
+  Adapter --> SDK
+  SDK <--> DS
+  SDK <--> Bucket
+  Stages --> LLM
+  UI --> Exports
+  Exports <--> Bucket
+  UI --> Studio
 ```
 
-The "polling is the live feed" loop is a single `subscribeJobEvents` subscription per detail page — there's no SSE / WebSocket, and no parallel polling loops. See `src/uipath/dataAdapter.ts` `subscribeJobEvents`.
+Important runtime points:
 
-## Routes
+- Managed deployment uses UiPath Apps injected meta tags for SDK auth.
+- Local dev uses `.env` values and OAuth/PAT auth.
+- Data Service and Bucket calls use the SDK route.
+- LLM Gateway uses a separate logical tenant route in production when
+  configured by `VITE_UIPATH_LLM_*`. This avoids the deployed Apps
+  `api/GUID/GUID/agenthub_` route that can return `403 Forbidden`.
 
-- `/` — landing + upload form, plus live job stats and recent runs.
-- `/jobs` — Kanban board of all in-flight runs (one column per pipeline stage).
-- `/jobs/:id` — job detail / mission control: hero with progress, live preview / completed draft / Studio handoff, side activity rail, bottom editor drawer.
+## UiPath Resources
 
-Routes are `React.lazy`'d so `/` doesn't pull in the heavy editor bundle.
+### Data Service Entities
 
-## Local development
+The app expects six entity IDs in `.env`:
+
+| Entity | Purpose |
+| --- | --- |
+| `Project` | One row per job. Stores project name, owner, source metadata, active/archive state, current stage. |
+| `Stage` | One row per pipeline stage. Stores kind, sequence, status, output bucket path, preview, version, timestamps, and error text. |
+| `Artifact` | Raw uploaded files and stage-related binary artifacts. |
+| `Approval` | Approval/rejection audit rows for reviewable stages. |
+| `LLMRun` | One row per LLM request with model, prompt version, token counts, latency, and status. |
+| `Template` | Uploaded ADD/ASDD/Test Cases templates and their `definition.json` metadata. |
+
+Job status is derived from child stage rows at read time. The project row is
+not the source of truth for pipeline progress.
+
+### Storage Bucket Layout
+
+Large content is stored in the configured bucket because Data Service text
+fields are limited.
+
+```text
+projects/{projectId}/raw/{artifactId}/{filename}
+projects/{projectId}/raw/image-{n}/screenshot-{nn}.{ext}
+projects/{projectId}/stages/{kind}/output/content.json
+projects/{projectId}/stages/{kind}/output/content.md
+projects/{projectId}/stages/code_gen/bundle/{filename}.zip
+/templates/{templateId}/template.docx
+/templates/{templateId}/template.xlsx
+/templates/{templateId}/definition.json
+```
+
+Bucket path segments are guarded against traversal, slashes, and control
+characters in `src/uipath/buckets.ts`.
+
+## Templates
+
+ADD, ASDD, and Test Cases generation is template-driven. New job creation is
+blocked unless all three template kinds have an active template.
+
+Template lifecycle:
+
+- Admin uploads a template from `/templates`.
+- ADD and ASDD templates must be `.docx` files with Word Heading 1/2/3 anchors.
+- Test Cases templates must be `.xlsx` files with a sheet named
+  `UAT Test Cases`.
+- Upload creates a `Template` entity row and two bucket files: the binary
+  template and `definition.json`.
+- Admin marks one template active per kind.
+- ADD/ASDD template editor lets admins mark blocks as static or dynamic and
+  write per-block rules.
+- Test Cases Excel upload is supported for export, but block-level Excel
+  authoring is not implemented yet.
+
+`definition.json` controls prompt construction:
+
+- section headings and order
+- static blocks to preserve from the template
+- dynamic prose/table/diagram blocks to send to the LLM
+- reference content from the original template
+- block rules, table columns, fixed columns, and prompt version
+
+Dynamic table output is guarded after LLM generation so row counts and locked
+column values can be preserved when the template rules require it.
+
+## Source Inputs
+
+The upload form currently supports:
+
+- BRD/SOP `.docx`
+- BRD/SOP `.pdf`
+- Transcript `.txt` / `.md`
+- Video/audio files are accepted as artifacts by the UI, but there is no
+  browser-side transcription pipeline in this repo. For generation quality,
+  upload a transcript when the source is a recorded walkthrough.
+
+Source extraction runs in the browser:
+
+- `.docx`: text via `mammoth`, images via `jszip` document relationship parsing
+- `.pdf`: text and rendered page images via `pdfjs-dist`
+- text/markdown: direct text read
+
+Extracted images are uploaded to the bucket and referenced as
+`image://{projectId}/{filename}`. The review UI resolves those references to
+authenticated `blob:` URLs. ADD generation only attaches images to the
+Keystroke Steps block.
+
+## LLM Gateway
+
+LLM calls are centralized in `src/uipath/llmGateway.ts`.
+
+Request shape:
+
+- endpoint: `/agenthub_/llm/api/chat/completions?api-version=2024-08-01-preview`
+- auth: bearer token from the UiPath SDK
+- folder header: `X-UIPATH-OrganizationUnitId`
+- model header: `X-UiPath-LlmGateway-NormalizedApi-ModelName`
+- default model: `anthropic.claude-opus-4-7`
+
+ADD and ASDD run independent chunk calls in parallel. Each chunk writes an
+`LLMRun` row as soon as the response returns. Test Cases uses one LLM call.
+Code Generation does not call the LLM.
+
+### Local vs Deployed LLM Route
+
+Local dev can use the same values for SDK and LLM:
+
+```env
+VITE_UIPATH_BASE_URL=https://staging.uipath.com/
+VITE_UIPATH_ORG_NAME=ps_india
+VITE_UIPATH_TENANT_NAME=ProfServ
+```
+
+Managed Coded App deployment injects SDK meta tags like:
+
+```text
+uipath:base-url=https://staging.api.uipath.com
+uipath:org-name={orgGuid}
+uipath:tenant-name={tenantGuid}
+```
+
+That route is valid for many SDK calls, but LLM Gateway may require the logical
+cloud route. Configure these optional values so deployed LLM calls use the
+logical route while SDK auth still uses managed meta tags:
+
+```env
+VITE_UIPATH_LLM_BASE_URL=https://staging.uipath.com/
+VITE_UIPATH_LLM_ORG_NAME=ps_india
+VITE_UIPATH_LLM_TENANT_NAME=ProfServ
+```
+
+If the `VITE_UIPATH_LLM_*` values are absent, they fall back to
+`VITE_UIPATH_BASE_URL`, `VITE_UIPATH_ORG_NAME`, and
+`VITE_UIPATH_TENANT_NAME`.
+
+## Review, Preview, and Export
+
+Review stages render generated output from bucket `content.md` and
+`content.json`.
+
+- ADD and ASDD use the uploaded Word template when exporting.
+- Test Cases uses the active uploaded Excel workbook when available.
+- Preview renders generated Word output in a modal with `docx-preview`.
+- Placeholders such as `To be completed by SME` are highlighted in the UI and
+  Word export.
+- Markdown bullets are preserved as bullets in Word where the template block is
+  prose; heading numbering remains template-driven.
+- The Studio handoff bundle is generated in the browser with `jszip`.
+
+Export entry points are hash routes intercepted by
+`src/ui/exportClickInterceptor.ts`, for example:
+
+```text
+#/export/docx/{stageId}
+#/export/xlsx/{stageId}
+#/export/zip/{stageId}
+```
+
+## Local Development
 
 ```bash
 npm install
-npm run dev          # Vite on port 3001 (configurable via VITE_UIPATH_REDIRECT_URI)
+npm run dev
 npm run typecheck
 npm run build
 ```
 
+Vite runs on the port from `VITE_UIPATH_REDIRECT_URI`; default is `3001`.
+`src/devOriginRewrite.ts` rewrites UiPath absolute URLs to the Vite proxy only
+in dev mode to avoid browser CORS issues.
+
 ### Environment
 
-Copy or create `.env` at the repo root with the variables below (only `VITE_*` ones are bundled into the browser):
+Create `.env` in the repo root. Only `VITE_*` values are bundled into the
+browser.
 
-```
-# Tenant
-VITE_UIPATH_BASE_URL=https://cloud.uipath.com/
+```env
+# Tenant / SDK route for local dev
+VITE_UIPATH_BASE_URL=https://staging.uipath.com/
 VITE_UIPATH_ORG_NAME=<org>
 VITE_UIPATH_TENANT_NAME=<tenant>
 
-# Auth (pick one for local dev — Option A is simplest)
-# A) Personal Access Token
-VITE_UIPATH_SECRET=<pat>
-# B) External OAuth App
+# Local auth option A: PAT/bearer token
+VITE_UIPATH_SECRET=<token>
+
+# Local auth option B: OAuth external app
 VITE_UIPATH_CLIENT_ID=<client-id>
 VITE_UIPATH_REDIRECT_URI=http://localhost:3001
-VITE_UIPATH_SCOPE="OR.Administration.Read OR.Assets.Read OR.Buckets.Read OR.Buckets.Write ..."
+VITE_UIPATH_SCOPE=OR.Administration.Read OR.Assets.Read OR.Buckets.Read OR.Buckets.Write OR.Execution.Read OR.Folders OR.Jobs OR.Queues.Read OR.Tasks PIMS Traces.Api DataFabric.Data.Read DataFabric.Data.Write DataFabric.Schema.Read ConversationalAgents
 
-# Folder & bucket scoping
-VITE_UIPATH_FOLDER_ID=<int>
-VITE_UIPATH_BUCKET_ID=<int>
+# Folder and bucket
+VITE_UIPATH_FOLDER_ID=<folder-id>
+VITE_UIPATH_BUCKET_ID=<bucket-id>
 
-# Data Fabric entity IDs (created by `npm run provision:entities`)
+# Data Service entity IDs
 VITE_UIPATH_ENTITY_PROJECT_ID=<guid>
 VITE_UIPATH_ENTITY_STAGE_ID=<guid>
 VITE_UIPATH_ENTITY_ARTIFACT_ID=<guid>
 VITE_UIPATH_ENTITY_APPROVAL_ID=<guid>
 VITE_UIPATH_ENTITY_LLMRUN_ID=<guid>
+VITE_UIPATH_ENTITY_TEMPLATE_ID=<guid>
 
 # LLM Gateway
+VITE_UIPATH_LLM_BASE_URL=<logical-cloud-base-url>
+VITE_UIPATH_LLM_ORG_NAME=<logical-org-name>
+VITE_UIPATH_LLM_TENANT_NAME=<logical-tenant-name>
 VITE_UIPATH_LLM_GATEWAY_PATH=/agenthub_/llm/api/chat/completions?api-version=2024-08-01-preview
 VITE_UIPATH_LLM_MODEL=anthropic.claude-opus-4-7
+VITE_UIPATH_LLM_MAX_OUTPUT_TOKENS=128000
 
-# Provisioning-only (NOT exposed to browser; required only for `npm run provision:*`)
-UIPATH_SECRET=<pat-with-DataFabric.Schema.Write>
+# Node scripts only. Do not expose as VITE_*.
+UIPATH_SECRET=<pat-with-required-admin-scopes>
 ```
 
-**Managed Coded App deployment**: leave the auth fields blank — the UiPath Apps platform injects identity via meta tags and the SDK picks them up. The Vite dev origin proxy + `installDevOriginRewrite` shim only matter for local dev (CORS workaround).
+For managed deployment, leave browser auth secrets out of the bundle. UiPath
+Apps injects client ID, scope, base URL, org, tenant, and redirect URI.
 
-### One-time setup scripts
+## Scripts
 
 ```bash
-npm run provision:entities    # Create the 5 Data Fabric entities (Project/Stage/...)
-npm run provision:fields      # Migrate field set on existing entities
-npm run probe:entities        # Sanity-check entity reachability
-npm run probe:bucket          # Sanity-check bucket reachability
-npm run probe:llm             # Smoke-test the LLM Gateway
-npm run probe:job <id>        # Inspect a single job's row state
-npm run reset:stale <stageId> # Force a stuck "running" stage back to pending
+npm run provision:entities    # Create Data Service entities
+npm run provision:fields      # Add/migrate expected fields
+npm run seed:templates        # Seed bundled templates into bucket/entity rows
+npm run diagnose:binding      # Diagnose template -> output binding
+npm run probe:entities        # Check entity access
+npm run probe:bucket          # Check bucket access
+npm run probe:llm             # Smoke-test LLM Gateway
+npm run probe:job <id>        # Inspect one job
+npm run test:e2e              # Browserless tenant smoke test
+npm run test:docx             # DOCX export smoke test
+npm run test:images           # Source image extraction smoke test
+npm run reset:stale <stageId> # Reset stuck running stage
 ```
 
-These run with `node` directly (not Vite) and need a `UIPATH_SECRET` PAT (no `VITE_` prefix).
-
-## Project layout
-
-```
-src/
-  config.ts                 Env loader (auth, folder/bucket IDs, entity IDs)
-  main.tsx                  React entry; installs dev-origin fetch rewrite + theme
-  devOriginRewrite.ts       Dev-only shim: rewrite UiPath absolute URLs to vite proxy
-  stages/                   Pipeline runners — one file per stage + engine + registry
-  prompts/                  System + user prompts for each stage
-  uipath/
-    client.ts               SDK construction (PAT / OAuth / managed)
-    entities.ts             Per-entity repos (insert/update/byId/list/listActive)
-    buckets.ts              Storage bucket helpers + path-segment sanitization
-    dataAdapter.ts          UI-shaped API surface (listJobs/getJob/getStage/...)
-    llmGateway.ts           LLM call wrapper
-    jsonParsing.ts          Resilient JSON extraction for LLM responses
-  export/
-    docx.ts                 Word export (uses templates/)
-    xlsx.ts                 Excel export
-    bundle.ts               Studio handoff ZIP
-    sourceExtract.ts        BRD/PDF/transcript → text + image extraction
-  ui/
-    App.tsx                 Header + lazy routes + suspense boundary
-    routes/
-      HomePage.tsx          Landing + upload + live stats + recent runs
-      JobsPage.tsx          Kanban board of all jobs
-      JobDetailPage.tsx     Mission control workspace
-    components/             Reusable UI: editors, kanban, drawers, JobImage,
-                            StageRunStats (token/latency/wrap pills), ...
-    lib/
-      api.ts                Re-exports from uipath/dataAdapter (one-line shim)
-      sse.ts                Re-exports subscribeJobEvents (was real SSE in reference app)
-      placeholders.ts       Detect "[TBD]" / "_Not yet drafted._" issues
-      sectionStitch.ts      Whole-doc ↔ per-section markdown round-trip
-      stageLiveness.ts      BroadcastChannel ping for orphan-stage detection
-      statusLabels.ts       Single source of truth for status pills + input-type labels
-      dateFormat.ts         formatRelativeTime + formatDuration helpers
-scripts/                    Node CLIs (provisioning, probing, e2e tests)
-public/                     Static assets served as-is by Vite
-```
-
-## Architecture notes
-
-- **Job-level state is derived**, not stored. `Project` rows in Data Fabric only hold metadata; `Stage` row statuses are aggregated at read time by `deriveJobStatus` in `dataAdapter.ts`.
-- **Stage output > 10 KB lives in buckets**, not on the row. Data Fabric `MULTILINE_TEXT` caps at 10k chars; `outputBucketPath` on the stage row points at the bucket key for the JSON + a parallel Markdown file.
-- **Archived projects are filtered server-side**. `deleteJob` flips `status` to `'archived'`; `fetchJobsFresh` queries with `[status='active']` so archived rows never come down to the browser.
-- **Polling is the live feed**. There is no SSE/WS — `subscribeJobEvents` polls `getJob` every 4 s, diffs the stage statuses, and emits synthetic events. Visibility-aware (paused while the tab is hidden), in-flight-safe.
-- **Caching layer**: `listJobs`, `getJob`, `getStage` all have TTL + in-flight dedupe at the data-adapter level. Mutations call `invalidateJobsCache` / `invalidateJobCache(id)` / `invalidateStageCache(id)` to keep the UI honest. Stage cache is keyed on `(stageId, version, status)` so bucket downloads only re-run when the stage actually moved.
-- **Optimistic approve**. Approving a stage flips the local `Job` immediately and jumps the active stage to the next phase, then fires `approveStage` in the background. The `subscribeJobEvents` tick reconciles any drift; on failure the optimistic state is rolled back.
-- **Image handling**: stages emit `image://JOB/FILE` references. The render pipeline rewrites these to `https://uipath-image.invalid/JOB/FILE` to bypass `rehype-sanitize`'s default schema (which only allows `http(s)` for `<img src>`), then a custom `<JobImage>` component override resolves the real bucket bytes to a `blob:` URL on render. Both the marker host and `image://` regex restrict the job-id segment to a UUID. The `blob:` cache is bounded (LRU, 200 entries) and revokes object URLs on eviction.
-- **LLM run telemetry**: every chat completion is persisted as an `LLMRun` row (model, prompt version, in/out tokens, latency, status). The detail page surfaces totals via `<StageRunStats>` (cumulative `gen` time, throughput, call count, wrap time) on the Hero, the Test Cases editor, and the Studio Handoff panel. Code Gen has no LLMRun rows because that stage doesn't call the LLM.
-- **Path sanitization**: `src/uipath/buckets.ts` rejects path segments containing `..`, `/`, `\`, or control characters before composing a bucket key. Spaces, parens, ampersands, etc. in real-world filenames pass through.
-- **Upload size cap**: 100 MB enforced client-side in `UploadForm`.
+Provisioning and probe scripts run in Node, not Vite. They use `UIPATH_SECRET`
+and the same tenant/entity/bucket IDs from `.env`.
 
 ## Deployment
 
-The repo builds to a static SPA (`npm run build` → `dist/`). Upload `dist/` as a UiPath Apps "Coded App" bundle. The platform serves it same-origin with the UiPath tenant, so the dev-origin proxy shim becomes a no-op.
+Build, package, publish, then deploy/upgrade through the UiPath CLI:
+
+```bash
+npm run typecheck
+npm run build
+uip codedapp pack dist -n agentifydelivery --version <version> --description "agentifydelivery"
+uip codedapp publish -n agentifydelivery --version <version> --type Web
+uip codedapp deploy -n agentifydelivery
+```
+
+The deploy command may prompt for a folder. The current app has been deployed
+to the `Keyul` folder in staging.
+
+## Project Layout
+
+```text
+src/
+  config.ts                 Runtime env loader
+  main.tsx                  React entrypoint
+  devOriginRewrite.ts       Dev-only fetch rewrite for Vite proxy
+  auth/                     Admin-role and current-user helpers
+  stages/                   ADD, ASDD, Test Cases, Code Gen runners
+  prompts/                  Prompt builders, ADD/ASDD/Test Case prompts, skill catalog
+  templates/                TemplateDefinition model and DOCX parsing helpers
+  uipath/
+    client.ts               SDK construction: PAT, OAuth, managed meta tags
+    entities.ts             Data Service repository layer
+    buckets.ts              Storage bucket helpers and path builders
+    dataAdapter.ts          UI-facing job/stage/template API
+    llmGateway.ts           LLM Gateway fetch wrapper
+    jsonParsing.ts          LLM JSON repair/extraction
+  export/
+    sourceExtract.ts        DOCX/PDF/text extraction and image extraction
+    docx.ts                 Template-aware Word export and preview source
+    xlsx.ts                 Test Cases Excel export
+    bundle.ts               Studio handoff ZIP export
+    stageDocxInput.ts       Stage output -> export input mapping
+  ui/
+    App.tsx                 Header and lazy routes
+    routes/                 Home, Jobs, Job Detail, Templates, Template Editor
+    components/             Editors, previews, dialogs, gallery, kanban, handoff view
+    lib/                    UI shims, formatting, liveness, placeholder helpers
+scripts/                    Provision, probe, migration, and smoke-test CLIs
+public/                     Static assets
+```
+
+## Operational Notes
+
+- The app is browser-driven. Long-running LLM calls stop if the active tab is
+  closed or reloaded.
+- `subscribeJobEvents` is polling, not SSE/WebSocket. It polls stage state and
+  emits synthetic UI events.
+- Stage output cache keys include stage ID, version, and status so bucket
+  content is reloaded only when a stage changes.
+- `deleteJob` removes project bucket files first, then child entity rows, then
+  the project row.
+- Active template cache is short-lived and invalidated on upload, activation,
+  archive, delete, and definition update.
+- Code Gen intentionally stores only handoff instructions and prompt. ADD,
+  ASDD, and Test Cases content stays in the exported documents and bundle.
 
 ## License
 
-UNLICENSED — internal Agentify Professional Services project.
+UNLICENSED - internal Agentify Professional Services project.

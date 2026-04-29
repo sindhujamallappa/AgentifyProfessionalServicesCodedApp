@@ -16,6 +16,9 @@ export interface UiPathRuntimeConfig {
   bucketId: number;
   entityIds: EntityIds;
   llm: {
+    baseUrl?: string;
+    orgName?: string;
+    tenantName?: string;
     gatewayPath: string;
     defaultModel: string;
     maxOutputTokens: number;
@@ -40,6 +43,9 @@ const env = {
   entityApprovalId: import.meta.env.VITE_UIPATH_ENTITY_APPROVAL_ID,
   entityLlmRunId: import.meta.env.VITE_UIPATH_ENTITY_LLMRUN_ID,
   entityTemplateId: import.meta.env.VITE_UIPATH_ENTITY_TEMPLATE_ID,
+  llmBaseUrl: import.meta.env.VITE_UIPATH_LLM_BASE_URL ?? import.meta.env.VITE_UIPATH_BASE_URL,
+  llmOrgName: import.meta.env.VITE_UIPATH_LLM_ORG_NAME ?? import.meta.env.VITE_UIPATH_ORG_NAME,
+  llmTenantName: import.meta.env.VITE_UIPATH_LLM_TENANT_NAME ?? import.meta.env.VITE_UIPATH_TENANT_NAME,
   llmGatewayPath: import.meta.env.VITE_UIPATH_LLM_GATEWAY_PATH,
   llmModel: import.meta.env.VITE_UIPATH_LLM_MODEL,
   llmMaxOutputTokens: import.meta.env.VITE_UIPATH_LLM_MAX_OUTPUT_TOKENS,
@@ -107,6 +113,12 @@ export function loadConfig(): UiPathRuntimeConfig {
       template: requireStr('VITE_UIPATH_ENTITY_TEMPLATE_ID', env.entityTemplateId),
     },
     llm: {
+      // Managed Coded Apps inject API-base + GUID org/tenant meta tags for the
+      // SDK. LLM Gateway still requires the logical cloud route, so keep this
+      // route configurable separately from SDK authentication.
+      baseUrl: readEnv(env.llmBaseUrl)?.replace(/\/$/, ''),
+      orgName: readEnv(env.llmOrgName),
+      tenantName: readEnv(env.llmTenantName),
       gatewayPath:
         readEnv(env.llmGatewayPath) ??
         '/agenthub_/llm/api/chat/completions?api-version=2024-08-01-preview',

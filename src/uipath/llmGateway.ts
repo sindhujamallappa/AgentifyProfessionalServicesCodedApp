@@ -82,18 +82,28 @@ async function buildHeaders(model: string, folderId?: number): Promise<Record<st
 
 async function buildUrl(): Promise<string> {
   const { llm } = loadConfig();
-  const base = await getBaseUrl();
-  const orgTenant = await getOrgTenantPath();
+  const [sdkBase, sdkOrgTenant] = await Promise.all([getBaseUrl(), getOrgTenantPath()]);
+  const configuredOrgTenant =
+    llm.baseUrl && llm.orgName && llm.tenantName
+      ? {
+          base: llm.baseUrl,
+          orgTenant: `${llm.orgName}/${llm.tenantName}`,
+        }
+      : null;
+  const route = configuredOrgTenant ?? { base: sdkBase, orgTenant: sdkOrgTenant };
 
   // If the env path already points at the normalized endpoint (or is absolute),
   // use it verbatim. Otherwise construct from the normalized template.
   const p = llm.gatewayPath;
-  if (/^https?:\/\//.test(p)) return p;
+  if (/^https?:\/\//.test(p)) {
+    const sep = p.includes('?') ? '&' : '?';
+    return p.includes('api-version=') ? p : `${p}${sep}api-version=${NORMALIZED_API_VERSION}`;
+  }
   if (p.startsWith('/agenthub_/') || p.startsWith('/orchestrator_/')) {
     const sep = p.includes('?') ? '&' : '?';
-    return `${base}/${orgTenant}${p}${p.includes('api-version=') ? '' : `${sep}api-version=${NORMALIZED_API_VERSION}`}`;
+    return `${route.base}/${route.orgTenant}${p}${p.includes('api-version=') ? '' : `${sep}api-version=${NORMALIZED_API_VERSION}`}`;
   }
-  return `${base}/${orgTenant}${NORMALIZED_PATH}?api-version=${NORMALIZED_API_VERSION}`;
+  return `${route.base}/${route.orgTenant}${NORMALIZED_PATH}?api-version=${NORMALIZED_API_VERSION}`;
 }
 
 function toOpenAIMessages(messages: LlmMessage[]): unknown[] {

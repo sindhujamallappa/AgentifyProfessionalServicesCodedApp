@@ -59,9 +59,12 @@ type StudioResult = {
 };
 
 export function StudioHandoffView({ stage }: Props) {
-  const md = String(stage.output?.content_md ?? "").trim();
   const cj = (stage.output?.content_json ?? {}) as Record<string, unknown>;
-  const processName = String(cj.process_name ?? "UiPathProject");
+  const rawMd = String(stage.output?.content_md ?? "").trim();
+  const processName = String(
+    cj.process_name ?? extractProjectNameFromMarkdown(rawMd) ?? "UiPathProject",
+  );
+  const md = studioHandoffMarkdown(rawMd, cj, processName);
 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<StudioResult | null>(null);
@@ -430,4 +433,86 @@ export function StudioHandoffView({ stage }: Props) {
       </div>
     </section>
   );
+}
+
+function studioHandoffMarkdown(
+  rawMd: string,
+  contentJson: Record<string, unknown>,
+  processName: string,
+): string {
+  const instructions = typeof contentJson.instructions === "string"
+    ? contentJson.instructions.trim()
+    : "";
+  const prompt = typeof contentJson.prompt === "string"
+    ? contentJson.prompt.trim()
+    : "";
+  if (instructions || prompt) {
+    return [
+      `# Studio Handoff — ${processName}`,
+      "",
+      "## Instructions",
+      "",
+      instructions || "Follow the Studio handoff steps for this project.",
+      "",
+      "## Prompt",
+      "",
+      "```text",
+      prompt || "Use ADD.docx and ASDD.docx as the source of truth to scaffold the UiPath project.",
+      "```",
+      "",
+    ].join("\n");
+  }
+
+  if (isLegacyAddHeavyBriefing(rawMd)) {
+    return buildLegacyStudioPromptOnlyMarkdown(processName);
+  }
+
+  return rawMd;
+}
+
+function isLegacyAddHeavyBriefing(md: string): boolean {
+  return (
+    /##\s+\d+\.\s+Agent Design Document \(key sections\)/i.test(md) ||
+    /##\s+\d+\.\s+Agentic Solution Design Document \(key sections\)/i.test(md)
+  );
+}
+
+function extractProjectNameFromMarkdown(md: string): string | null {
+  const match = /^#\s+(?:Build Automation Briefing|Studio Handoff)\s+[—-]\s+(.+?)\s*$/m.exec(md);
+  return match?.[1]?.trim() || null;
+}
+
+function buildLegacyStudioPromptOnlyMarkdown(processName: string): string {
+  const projectId = processName.replace(/[^\w\-]+/g, "") || "UiPathProject";
+  const instructions = [
+    "1. Export or open the Studio handoff bundle for this project.",
+    "2. Keep ADD.docx, ASDD.docx, TestCases.xlsx, briefing.md, and project.json together in the same project folder.",
+    "3. Open UiPath Studio and create a Blank Process or open the generated project folder.",
+    "4. Open Autopilot in Studio and paste only the prompt below.",
+    "5. After Autopilot scaffolds the project, compare the generated workflows, assets, queues, and config against ASDD.docx before running.",
+  ].join("\n");
+  const prompt = [
+    `You are UiPath Studio Autopilot. Build the automation project for "${processName}".`,
+    "",
+    "Use ADD.docx, ASDD.docx, and TestCases.xlsx from the project folder as the source of truth.",
+    `Create or update the UiPath project named "${projectId}".`,
+    "Follow ASDD.docx for the implementation architecture and use ADD.docx only to validate business behavior.",
+    "Do not invent applications, credentials, queues, schemas, assets, or human steps not present in the documents.",
+    "Return a concise implementation summary listing created/updated files, open gaps, and first debug run steps.",
+  ].join("\n");
+
+  return [
+    `# Studio Handoff — ${processName}`,
+    "",
+    "## Instructions",
+    "",
+    instructions,
+    "",
+    "## Prompt",
+    "",
+    "```text",
+    prompt,
+    "```",
+    "",
+  ].join("\n");
 }

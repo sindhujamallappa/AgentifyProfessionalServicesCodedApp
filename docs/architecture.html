@@ -244,7 +244,7 @@
             <text x="42" y="21" font-size="12" font-weight="600" fill="#C2320C" text-anchor="middle">Code Gen</text>
           </g>
         </g>
-        <text x="24" y="125" font-size="11" fill="#5C6C73">ADD / ASDD / Test Cases call the LLM &#183; Code Gen composes a static briefing (no LLM)</text>
+        <text x="24" y="125" font-size="11" fill="#5C6C73">ADD / ASDD / Test Cases call the LLM &#183; Code Gen composes Studio handoff (instructions + Autopilot prompt, no LLM)</text>
         <text x="24" y="142" font-size="11" fill="#5C6C73">Each stage emits versioned content.json + content.md &#8594; bucket + entity row</text>
       </g>
 
@@ -322,13 +322,14 @@
 
       <!-- 2. LLM Gateway -->
       <g transform="translate(940, 185)" filter="url(#cardShadow)">
-        <rect width="600" height="115" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
-        <rect x="0" y="0" width="6" height="115" rx="3" fill="#FA4616"/>
+        <rect width="600" height="130" rx="10" fill="white" stroke="#FA4616" stroke-width="2"/>
+        <rect x="0" y="0" width="6" height="130" rx="3" fill="#FA4616"/>
         <use href="#uipath-badge" x="22" y="22" width="40" height="40"/>
         <text x="74" y="38" font-size="16" font-weight="700" fill="#172125">LLM Gateway</text>
         <text x="74" y="58" font-size="11" fill="#5C6C73">Tenant-scoped chat completions &#183; per-call LLMRun audit row (tokens, latency)</text>
         <text x="74" y="74" font-size="11" fill="#5C6C73">/agenthub_/llm/api/chat/completions?api-version=2024-08-01-preview</text>
-        <g transform="translate(74, 84)">
+        <text x="74" y="90" font-size="11" fill="#5C6C73">Logical cloud route (org/tenant name) &#8212; separate from SDK API-base/GUID auth</text>
+        <g transform="translate(74, 100)">
           <rect width="240" height="22" rx="4" fill="#172125"/>
           <text x="120" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">anthropic.claude-opus-4-7</text>
         </g>
@@ -390,7 +391,7 @@
           <g transform="translate(0, 64)">
             <rect width="552" height="26" rx="6" fill="#FFF3EE" stroke="#FA4616" stroke-width="1"/>
             <text x="14" y="18" font-size="12" font-weight="600" fill="#172125">/projects/JOB/stages/code_gen/bundle/</text>
-            <text x="356" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">Studio handoff .zip</text>
+            <text x="356" y="18" font-size="11" fill="#5C6C73" font-family="-apple-system, sans-serif">ADD.docx + ASDD.docx + TestCases.xlsx + briefing.md + project.json</text>
           </g>
         </g>
       </g>
@@ -401,10 +402,10 @@
         <rect x="0" y="0" width="6" height="120" rx="3" fill="#FA4616"/>
         <use href="#uipath-badge" x="22" y="36" width="44" height="44"/>
         <text x="80" y="44" font-size="18" font-weight="700" fill="#172125">UiPath Studio</text>
-        <text x="80" y="68" font-size="13" fill="#293940">Receives generated automation bundle &#183; opens via deep link or ZIP download</text>
+        <text x="80" y="68" font-size="13" fill="#293940">Developer pastes the Autopilot prompt; Studio scaffolds against the handoff bundle</text>
         <g transform="translate(80, 84)">
-          <rect width="240" height="22" rx="4" fill="#172125"/>
-          <text x="120" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">uipath-studio:// deep link</text>
+          <rect width="280" height="22" rx="4" fill="#172125"/>
+          <text x="140" y="16" font-size="11" font-weight="700" fill="#FFE7DE" text-anchor="middle" font-family="monospace">Autopilot prompt + bundle docs</text>
         </g>
       </g>
 

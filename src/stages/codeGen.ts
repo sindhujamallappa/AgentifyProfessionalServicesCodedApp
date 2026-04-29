@@ -1,12 +1,9 @@
 /**
- * Code Generation stage — no LLM call. Composes a static "Build Automation
- * Briefing" from the approved ADD + ASDD that the developer pastes into
- * UiPath Studio Autopilot. Mirrors the reference backend's code_gen output
- * shape but deliberately skips the LLM-driven generation step — the
- * artifact here is the briefing + the two DOCX exports, not generated code.
+ * Code Generation stage — no LLM call. Composes a static Studio handoff
+ * page with developer instructions + an Autopilot prompt. The ADD / ASDD
+ * documents are packaged separately in the handoff bundle; this stage does
+ * not duplicate their full content in the visible Code Gen panel.
  */
-import { ADD_SECTIONS } from '../prompts/add';
-import { ASDD_SECTIONS } from '../prompts/asdd';
 import { stageContentJsonPath, stageContentMdPath, uploadText } from '../uipath/buckets';
 import { getEntityRepo } from '../uipath/entities';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
@@ -19,15 +16,23 @@ export const codeGenStageDefinition: StageDefinition = {
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
 
-    const add = (input.previousOutputs.add ?? input.previousOutputs.pdd)?.contentJson ?? {};
-    const asdd = (input.previousOutputs.asdd ?? input.previousOutputs.sdd)?.contentJson ?? {};
+    const add = input.previousOutputs.add ?? input.previousOutputs.pdd;
+    const asdd = input.previousOutputs.asdd ?? input.previousOutputs.sdd;
+    if (!add?.contentJson || !asdd?.contentJson) {
+      throw new Error('Code Generation stage requires approved ADD and ASDD on the same project.');
+    }
 
     yield { type: 'section_started', name: 'briefing', index: 0, total: 1 };
 
     const project = await repo.projects.byId(input.projectId);
     const projectName = project?.name ?? 'Project';
-    const briefing = buildBriefing(projectName, add, asdd);
-    const payload = { briefing, add, asdd };
+    const handoff = buildHandoff(projectName);
+    const payload = {
+      process_name: projectName,
+      instructions: handoff.instructions,
+      prompt: handoff.prompt,
+      briefing: handoff.markdown,
+    };
     const payloadStr = JSON.stringify(payload);
 
     const mdPath = stageContentMdPath(input.projectId, 'code_gen');
@@ -35,7 +40,7 @@ export const codeGenStageDefinition: StageDefinition = {
     await uploadText(
       { bucketId: ctx.bucketId, folderId: ctx.folderId },
       mdPath,
-      briefing,
+      handoff.markdown,
       'text/markdown',
     );
     await uploadText(
@@ -51,7 +56,7 @@ export const codeGenStageDefinition: StageDefinition = {
       completedAt: new Date().toISOString(),
       outputBucketPath: jsonPath,
       ...({
-        contentMd: briefing.slice(0, 9_500),
+        contentMd: handoff.markdown.slice(0, 9_500),
         approvedAt: new Date().toISOString(),
       } as Partial<Record<string, unknown>>),
     } as { Id: string });
@@ -76,129 +81,51 @@ export const codeGenStageDefinition: StageDefinition = {
   },
 };
 
-function sectionBody(map: Record<string, string>, key: string): string {
-  return (map[key] ?? '').trim();
-}
+function buildHandoff(projectName: string): {
+  instructions: string;
+  prompt: string;
+  markdown: string;
+} {
+  const projectId = projectName.replace(/[^\w\-]+/g, '') || 'UiPathProject';
+  const instructions = [
+    '1. Export or open the Studio handoff bundle for this project.',
+    '2. Keep ADD.docx, ASDD.docx, TestCases.xlsx, briefing.md, and project.json together in the same project folder.',
+    '3. Open UiPath Studio and create a Blank Process or open the generated project folder.',
+    '4. Open Autopilot in Studio and paste only the prompt below.',
+    '5. After Autopilot scaffolds the project, compare the generated workflows, assets, queues, and config against ASDD.docx before running.',
+  ].join('\n');
+  const prompt = [
+    `You are UiPath Studio Autopilot. Build the automation project for "${projectName}".`,
+    '',
+    'Use the attached/project-folder documents as the source of truth:',
+    '- ADD.docx: business process, scope, requirements, applications, exceptions, and test context.',
+    '- ASDD.docx: technical solution design, workflow specifications, UiPath skills, integrations, schemas, deployment, and exception handling.',
+    '- TestCases.xlsx: validation scenarios and UAT expectations.',
+    '',
+    'Implementation requirements:',
+    `- Create or update the UiPath project named "${projectId}".`,
+    '- Follow ASDD.docx for the target architecture. If the ASDD specifies deterministic RPA, scaffold an REFramework-style process with Main.xaml, Init, Get Transaction Data, Process Transaction, End Process, Config, queues/assets, retry, logging, and exception handling.',
+    '- If ASDD.docx explicitly specifies an agentic/Maestro design, scaffold the agent, tools/workflows, Maestro flow, human-in-the-loop tasks, and Orchestrator assets described there.',
+    '- Use ADD.docx only to validate business rules and process behavior. Do not invent applications, credentials, queues, schemas, or human steps that are not in ADD.docx or ASDD.docx.',
+    '- Add clear TODO comments only where the documents identify a gap or SME confirmation item.',
+    '- Keep generated names stable and readable: workflow names, argument names, asset names, queue names, and config keys should match the ASDD terminology.',
+    '',
+    'Return a concise implementation summary listing created/updated files, open gaps, and the first debug run steps.',
+  ].join('\n');
+  const markdown = [
+    `# Studio Handoff — ${projectName}`,
+    '',
+    '## Instructions',
+    '',
+    instructions,
+    '',
+    '## Prompt',
+    '',
+    '```text',
+    prompt,
+    '```',
+    '',
+  ].join('\n');
 
-function stripImageReferences(markdown: string): string {
-  return markdown
-    .replace(/!\[[^\]]*]\(image:\/\/[^)\s]+(?:\s+"[^"]*")?\)/g, '')
-    .replace(/image:\/\/[^\s|)<>"']+/g, '')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-function humanizeKey(key: string): string {
-  return key
-    .replace(/^block_/, 'Block ')
-    .replace(/_/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase())
-    .replace(/\bAdd\b/g, 'ADD')
-    .replace(/\bAsdd\b/g, 'ASDD')
-    .replace(/\bUat\b/g, 'UAT');
-}
-
-function appendSelectedSections(
-  lines: string[],
-  content: Record<string, string>,
-  keys: string[],
-  labelFor: (key: string) => string,
-): number {
-  let included = 0;
-  for (const k of keys) {
-    const body = sectionBody(content, k);
-    if (!body) continue;
-    lines.push(`### ${labelFor(k)}`);
-    lines.push(stripImageReferences(body));
-    lines.push('');
-    included++;
-  }
-  return included;
-}
-
-function appendAllSections(
-  lines: string[],
-  content: Record<string, string>,
-): number {
-  let included = 0;
-  for (const [key, raw] of Object.entries(content)) {
-    const body = stripImageReferences(raw);
-    if (!body) continue;
-    lines.push(`### ${humanizeKey(key)}`);
-    lines.push(`Source key: ${key}`);
-    lines.push(body);
-    lines.push('');
-    included++;
-  }
-  return included;
-}
-
-function buildBriefing(
-  projectName: string,
-  add: Record<string, string>,
-  asdd: Record<string, string>,
-): string {
-  const addLabelFor = (k: string): string =>
-    ADD_SECTIONS.find((s) => s.key === k)?.label ?? k;
-  const asddLabelFor = (k: string): string =>
-    ASDD_SECTIONS.find((s) => s.key === k)?.label ?? k;
-
-  const addKeysToInclude: string[] = [
-    'purpose',
-    'process_overview_business_case',
-    'applications_used',
-    'keystrokes_as_is',
-    'functional_requirements',
-    'non_functional_requirements',
-    'known_business_exceptions',
-    'known_technical_exceptions',
-  ];
-  const asddKeysToInclude: string[] = [
-    'purpose_scope',
-    'agent_role_goals_capabilities',
-    'io_schema',
-    'tools_integrations',
-    'workflow_specifications',
-    'hitl_escalations',
-    'llm_or_custom_models',
-    'environments_orchestrator',
-    'integration_maestro',
-  ];
-
-  const lines: string[] = [];
-  lines.push(`# Build Automation Briefing — ${projectName}`);
-  lines.push('');
-  lines.push(
-    'This briefing is the single source of truth for the UiPath Studio',
-    'Autopilot. Paste the whole document into Autopilot, then ask it to',
-    'scaffold the project. The attached ADD.docx and ASDD.docx are for',
-    'reviewer reference — Autopilot needs the briefing only.',
-  );
-  lines.push('');
-  lines.push('## 1. Agent Design Document (key sections)');
-  lines.push('');
-  if (appendSelectedSections(lines, add, addKeysToInclude, addLabelFor) === 0) {
-    appendAllSections(lines, add);
-  }
-  lines.push('## 2. Agentic Solution Design Document (key sections)');
-  lines.push('');
-  if (appendSelectedSections(lines, asdd, asddKeysToInclude, asddLabelFor) === 0) {
-    appendAllSections(lines, asdd);
-  }
-  lines.push('## 3. Autopilot instructions');
-  lines.push('');
-  lines.push(
-    '  1. Open UiPath Studio → File → New Project → Blank Process.',
-    '  2. Name it `' + projectName.replace(/[^\w\-]+/g, '') + '`.',
-    '  3. Open Autopilot, paste this entire briefing into the chat.',
-    '  4. Ask Autopilot to scaffold the REFramework workflows listed in',
-    '     the ASDD `workflow_specifications` section.',
-    '  5. After scaffolding, open `project.json` and confirm the `.flow`,',
-    "    `agent.json` and workflow files match the ASDD skill mapping.",
-    '  6. Run the first workflow in debug mode against the test data',
-    '     described in `applications_used`.',
-  );
-  lines.push('');
-  return lines.join('\n');
+  return { instructions, prompt, markdown };
 }
