@@ -4,6 +4,10 @@ function escapeDoubleDollarDelimiters(md: string): string {
   return md.replace(/(^|[^\\])\$\$/g, (_match, prefix: string) => `${prefix}\\$\\$`);
 }
 
+function normalizeLegacyCurrencyLabel(md: string): string {
+  return md.replace(/Potential Value Gain Annually \(\$\$\)/g, "Potential Value Gain Annually (Currency)");
+}
+
 // GFM requires the separator row column count to match the header row.
 // The LLM occasionally emits one fewer separator cell (e.g. 6 dashes for a
 // 7-column header). remark-gfm is strict and falls back to plain text in that
@@ -27,5 +31,5 @@ function fixTableSeparators(md: string): string {
 }
 
 export function prepareMarkdownForPreview(md: string): string {
-  return escapeDoubleDollarDelimiters(fixTableSeparators(md));
+  return escapeDoubleDollarDelimiters(fixTableSeparators(normalizeLegacyCurrencyLabel(md)));
 }
