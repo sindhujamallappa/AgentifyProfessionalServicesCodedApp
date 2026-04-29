@@ -14,8 +14,8 @@ const TABS: { key: TabKey; label: string; hint: string; accept?: string }[] = [
   {
     key: "pdd_doc",
     label: "Upload BRD/SOP",
-    hint: "Upload an existing BRD/SOP (.docx / .doc / .pdf). We'll normalize it to the standard template.",
-    accept: ".docx,.doc,.pdf",
+    hint: "Upload an existing BRD/SOP (.docx / .pdf). We'll normalize it to the standard template.",
+    accept: ".docx,.pdf",
   },
   {
     key: "video",
@@ -44,6 +44,17 @@ export function UploadForm() {
 
   const canSubmit = !submitting && file !== null && trimmedName.length > 0;
 
+  function validateFileForTab(selected: File): string | null {
+    const name = selected.name.toLowerCase();
+    if (tab === "pdd_doc" && !name.endsWith(".docx") && !name.endsWith(".pdf")) {
+      return "Upload BRD/SOP supports .docx and .pdf files only.";
+    }
+    if (tab === "transcript" && !name.endsWith(".txt") && !name.endsWith(".md")) {
+      return "Transcript upload supports .txt and .md files only.";
+    }
+    return null;
+  }
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -53,6 +64,11 @@ export function UploadForm() {
     }
     if (!file) {
       setError("Choose a file first");
+      return;
+    }
+    const fileError = validateFileForTab(file);
+    if (fileError) {
+      setError(fileError);
       return;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -133,7 +149,11 @@ export function UploadForm() {
             type="file"
             accept={activeTab.accept}
             className="hidden"
-            onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            onChange={(e) => {
+              const selected = e.target.files?.[0] ?? null;
+              setFile(selected);
+              setError(selected ? validateFileForTab(selected) : null);
+            }}
           />
         </label>
 

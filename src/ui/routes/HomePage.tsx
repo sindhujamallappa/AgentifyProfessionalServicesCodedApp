@@ -258,7 +258,7 @@ export default function HomePage() {
                     </span>
                   </div>
                   <span className="hidden sm:inline text-[11px] text-uipath-muted">
-                    .docx · .doc · .pdf · .mp4 · .txt
+                    .docx · .pdf · .mp4 · .txt
                   </span>
                 </div>
                 {templatesReady === false ? (
