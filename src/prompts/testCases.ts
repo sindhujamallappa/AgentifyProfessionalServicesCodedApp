@@ -168,6 +168,7 @@ export function buildTestCasesUserPrompt(
   ]);
 
   const lines: string[] = ['## Approved ADD context', ''];
+  let addIncluded = 0;
   for (const { key, label } of addLabels) {
     if (!addKeep.has(key)) continue;
     const body = (addSections[key] ?? '').trim();
@@ -175,8 +176,20 @@ export function buildTestCasesUserPrompt(
     lines.push(`### ${label}`);
     lines.push(body);
     lines.push('');
+    addIncluded++;
+  }
+  if (addIncluded === 0) {
+    for (const [key, raw] of Object.entries(addSections)) {
+      const body = stripImageReferences(raw).trim();
+      if (!body) continue;
+      lines.push(`### ${humanizeKey(key)}`);
+      lines.push(`Source key: ${key}`);
+      lines.push(body);
+      lines.push('');
+    }
   }
   lines.push('## Approved ASDD context', '');
+  let asddIncluded = 0;
   for (const { key, label } of asddLabels) {
     if (!asddKeep.has(key)) continue;
     const body = (asddSections[key] ?? '').trim();
@@ -184,6 +197,17 @@ export function buildTestCasesUserPrompt(
     lines.push(`### ${label}`);
     lines.push(body);
     lines.push('');
+    asddIncluded++;
+  }
+  if (asddIncluded === 0) {
+    for (const [key, raw] of Object.entries(asddSections)) {
+      const body = stripImageReferences(raw).trim();
+      if (!body) continue;
+      lines.push(`### ${humanizeKey(key)}`);
+      lines.push(`Source key: ${key}`);
+      lines.push(body);
+      lines.push('');
+    }
   }
 
   let joined = lines.join('\n');
@@ -195,4 +219,23 @@ export function buildTestCasesUserPrompt(
     '\n\nGenerate the test_cases + uat_plan JSON now — respond with a single ' +
     'JSON object matching the schema in the system prompt, nothing else.'
   );
+}
+
+function stripImageReferences(markdown: string): string {
+  return markdown
+    .replace(/!\[[^\]]*]\(image:\/\/[^)\s]+(?:\s+"[^"]*")?\)/g, '')
+    .replace(/image:\/\/[^\s|)<>"']+/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function humanizeKey(key: string): string {
+  return key
+    .replace(/^block_/, 'Block ')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .replace(/\bAdd\b/g, 'ADD')
+    .replace(/\bAsdd\b/g, 'ASDD')
+    .replace(/\bUat\b/g, 'UAT');
 }

@@ -1606,7 +1606,7 @@ async function rebuildMissingTemplateDefinition(
 ): Promise<TemplateDefinition | null> {
   if (kind === 'test_cases') return null;
   console.warn(
-    `[loadActiveTemplate] definition.json missing for active ${kind} template; ` +
+    `[loadActiveTemplate] definition.json missing or empty for active ${kind} template; ` +
       `rebuilding from ${record.bucketTemplatePath}`,
     cause,
   );
@@ -1624,6 +1624,15 @@ async function rebuildMissingTemplateDefinition(
     JSON.stringify(definition, null, 2),
     'application/json',
   );
+  try {
+    await getEntityRepo().templates.update({
+      Id: record.Id,
+      promptVersion: definition.promptVersion,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('[loadActiveTemplate] repaired definition but template row update failed', err);
+  }
   return definition;
 }
 
@@ -1730,6 +1739,14 @@ export async function loadActiveTemplate(
     throw new Error(
       `Unsupported TemplateDefinition.schemaVersion=${definition.schemaVersion} for ${kind} template ${record.Id}`,
     );
+  }
+  if (kind !== 'test_cases' && definition.sections.length === 0) {
+    const rebuilt = await rebuildMissingTemplateDefinition(
+      kind,
+      record,
+      new Error('definition has no sections'),
+    );
+    if (rebuilt) definition = rebuilt;
   }
   const value: ActiveTemplate = { record, definition };
   activeTemplateCache.set(kind, { value, fetchedAt: Date.now() });

@@ -80,6 +80,60 @@ function sectionBody(map: Record<string, string>, key: string): string {
   return (map[key] ?? '').trim();
 }
 
+function stripImageReferences(markdown: string): string {
+  return markdown
+    .replace(/!\[[^\]]*]\(image:\/\/[^)\s]+(?:\s+"[^"]*")?\)/g, '')
+    .replace(/image:\/\/[^\s|)<>"']+/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function humanizeKey(key: string): string {
+  return key
+    .replace(/^block_/, 'Block ')
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .replace(/\bAdd\b/g, 'ADD')
+    .replace(/\bAsdd\b/g, 'ASDD')
+    .replace(/\bUat\b/g, 'UAT');
+}
+
+function appendSelectedSections(
+  lines: string[],
+  content: Record<string, string>,
+  keys: string[],
+  labelFor: (key: string) => string,
+): number {
+  let included = 0;
+  for (const k of keys) {
+    const body = sectionBody(content, k);
+    if (!body) continue;
+    lines.push(`### ${labelFor(k)}`);
+    lines.push(stripImageReferences(body));
+    lines.push('');
+    included++;
+  }
+  return included;
+}
+
+function appendAllSections(
+  lines: string[],
+  content: Record<string, string>,
+): number {
+  let included = 0;
+  for (const [key, raw] of Object.entries(content)) {
+    const body = stripImageReferences(raw);
+    if (!body) continue;
+    lines.push(`### ${humanizeKey(key)}`);
+    lines.push(`Source key: ${key}`);
+    lines.push(body);
+    lines.push('');
+    included++;
+  }
+  return included;
+}
+
 function buildBriefing(
   projectName: string,
   add: Record<string, string>,
@@ -124,21 +178,13 @@ function buildBriefing(
   lines.push('');
   lines.push('## 1. Agent Design Document (key sections)');
   lines.push('');
-  for (const k of addKeysToInclude) {
-    const body = sectionBody(add, k);
-    if (!body) continue;
-    lines.push(`### ${addLabelFor(k)}`);
-    lines.push(body);
-    lines.push('');
+  if (appendSelectedSections(lines, add, addKeysToInclude, addLabelFor) === 0) {
+    appendAllSections(lines, add);
   }
   lines.push('## 2. Agentic Solution Design Document (key sections)');
   lines.push('');
-  for (const k of asddKeysToInclude) {
-    const body = sectionBody(asdd, k);
-    if (!body) continue;
-    lines.push(`### ${asddLabelFor(k)}`);
-    lines.push(body);
-    lines.push('');
+  if (appendSelectedSections(lines, asdd, asddKeysToInclude, asddLabelFor) === 0) {
+    appendAllSections(lines, asdd);
   }
   lines.push('## 3. Autopilot instructions');
   lines.push('');

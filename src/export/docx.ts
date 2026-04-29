@@ -61,13 +61,13 @@ export async function buildStageDocx(input: BuildDocxInput): Promise<Blob> {
   // Fabric, fetch BOTH the binary AND the definition.json from the bucket
   // so the COE-uploaded template (not the bundled fallback) is used and the
   // splice's heading→key map is derived from the definition (not the
-  // hardcoded ADD_HEADING_TO_KEY constant). When the bucket fetch fails or
-  // no active template exists, we fall back to the bundled binary + the
-  // hardcoded heading map so the export keeps working during transitions.
+  // stage-specific legacy maps). When the bucket fetch fails or no active
+  // template exists, ADD still has a bundled heading-map fallback; ASDD falls
+  // back to simple append rendering against the bundled template.
   let active: ActiveTemplate | null = null;
-  if (kind === 'add') {
+  if (kind === 'add' || kind === 'asdd') {
     try {
-      active = await loadActiveTemplate('add');
+      active = await loadActiveTemplate(kind);
     } catch (err) {
       console.warn('[docx] loadActiveTemplate failed; falling back to bundled', err);
     }
@@ -119,11 +119,18 @@ export async function buildStageDocx(input: BuildDocxInput): Promise<Blob> {
       ...imageCtx,
       mermaid: diagramImages,
     };
-    if (kind === 'add') {
-      // Template-aware path: the ADD template has every section heading
-      // pre-populated with sample content. Splice the agent's content into
-      // each heading's scope rather than appending fresh sections at the end.
-      patched = replaceAddSections(patched, input, renderCtx, active?.definition);
+    if (active?.definition || kind === 'add') {
+      // Template-aware path: uploaded ADD/ASDD templates have headings and
+      // sample content already in place. Splice generated content into each
+      // heading's scope rather than appending fresh sections at the end. ADD
+      // keeps its legacy heading map as a bundled fallback.
+      patched = replaceTemplateSections(
+        patched,
+        input,
+        renderCtx,
+        active?.definition,
+        kind === 'add' ? ADD_HEADING_TO_KEY : undefined,
+      );
     } else {
       patched = injectSectionContent(patched, input, renderCtx);
     }
@@ -132,7 +139,7 @@ export async function buildStageDocx(input: BuildDocxInput): Promise<Blob> {
     // as their parent. We achieve this by adding <w:pageBreakBefore/> to
     // every Heading1 paragraph's <w:pPr> AFTER splicing — that way the
     // injection runs against the final structure (agent content already
-    // in place) and isn't disturbed by the heading-walk in replaceAddSections.
+    // in place) and isn't disturbed by the heading-walk in replaceTemplateSections.
     patched = injectH1PageBreaks(patched);
 
     zip.file('word/document.xml', patched);
@@ -301,18 +308,15 @@ async function patchHeadersAndFooters(zip: JSZip, processName: string): Promise<
 }
 
 /**
- * Template-aware section replacement for the ADD `.docx` template.
+ * Template-aware section replacement for uploaded ADD / ASDD `.docx` templates.
  *
- * The ADD template ships with a heading hierarchy that mirrors the 26 ADD
- * `content_json` keys exactly (one heading per agent-generated section, plus
- * a few unmapped "parent divider" headings like §3 Introduction). Each
- * heading is currently followed by sample/example content that we want to
- * wipe and replace with the agent's output, while preserving the heading
- * paragraph itself (so TOC bookmarks + numbering survive).
+ * Uploaded templates ship with a heading hierarchy and sample content. Each
+ * mapped heading is followed by content that we wipe and replace with the
+ * generated output, while preserving the heading paragraph itself so TOC
+ * bookmarks + numbering survive.
  *
- * The §13 / §13.1 "Abbreviations" duplication is the reason heading lookup
- * is keyed on `${level}|${text}`: only the H2 carries `abbreviations`; the
- * H1 is a pass-through divider.
+ * The legacy ADD fallback still uses hardcoded heading keys. Active uploaded
+ * templates use their TemplateDefinition instead.
  */
 const ADD_HEADING_TO_KEY: Record<string, string> = {
   '2|Document Version History': 'document_version_history',
@@ -358,8 +362,9 @@ function buildHeadingMapFromDefinition(
 ): Record<string, string> {
   const map: Record<string, string> = {};
   for (const section of def.sections) {
+    if (section.removed) continue;
     for (const block of section.blocks) {
-      if (block.kind === 'static') continue;
+      if (block.kind === 'static' || block.removed) continue;
       map[`${section.heading.level}|${section.heading.text}`] = block.outputKey;
       break;
     }
@@ -372,8 +377,9 @@ function buildStaticKeysByHeadingFromDefinition(
 ): Record<string, string[]> {
   const map: Record<string, string[]> = {};
   for (const section of def.sections) {
+    if (section.removed) continue;
     for (const block of section.blocks) {
-      if (block.kind !== 'static') continue;
+      if (block.kind !== 'static' || block.removed) continue;
       const headingKey = `${section.heading.level}|${section.heading.text}`;
       const list = map[headingKey] ?? [];
       list.push(`${STATIC_SECTION_KEY_PREFIX}${block.id}`);
@@ -1399,22 +1405,23 @@ function findBodyHeadings(xml: string): HeadingHit[] {
   return hits;
 }
 
-function replaceAddSections(
+function replaceTemplateSections(
   xml: string,
   input: BuildDocxInput,
   ctx?: ImageRenderCtx,
   definition?: TemplateDefinition,
+  fallbackHeadingMap: Record<string, string> = {},
 ): string {
   const contentByKey = new Map<string, string>();
   for (const s of input.sections) contentByKey.set(s.key, s.body);
 
   // Heading→outputKey map is derived from the active template's definition
-  // when one is available, falling back to the hardcoded ADD_HEADING_TO_KEY
-  // constant for the legacy / no-active-template path. Same `${level}|${text}`
-  // key shape so the rest of the splice logic is unchanged.
+  // when one is available, falling back to a legacy map only where a bundled
+  // template still needs it. Same `${level}|${text}` key shape keeps the
+  // splice logic independent of the stage kind.
   const headingMap: Record<string, string> = definition
     ? buildHeadingMapFromDefinition(definition)
-    : ADD_HEADING_TO_KEY;
+    : fallbackHeadingMap;
   const staticKeysByHeading: Record<string, string[]> = definition
     ? buildStaticKeysByHeadingFromDefinition(definition)
     : {};
@@ -1444,14 +1451,13 @@ function replaceAddSections(
     // reviewer-edited template text) — leave the template alone.
     if (!hasDynamicContent && !hasStaticOverride) continue;
 
-    // Section ends at the next heading whose level is the same or shallower
-    // (closes the current heading's scope).
+    // Replace only the content that belongs directly to this heading, stopping
+    // at the next heading of any level. This prevents parent and child heading
+    // replacements from overlapping in hierarchical templates such as ASDD.
     let sectionEnd = bodyContentEnd;
     for (let j = i + 1; j < hits.length; j++) {
-      if (hits[j]!.level <= hit.level) {
-        sectionEnd = hits[j]!.pStart;
-        break;
-      }
+      sectionEnd = hits[j]!.pStart;
+      break;
     }
 
     const staticXml = staticKeys
@@ -1571,11 +1577,16 @@ function makeHeadingXML(level: number, text: string): string {
 }
 
 function makeParagraphXML(text: string, bullet = false, ctx?: ImageRenderCtx): string {
-  const pPr = bullet
-    ? '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
-    : '';
+  if (bullet) {
+    return (
+      '<w:p><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr>' +
+      '<w:r><w:t xml:space="preserve">&#8226; </w:t></w:r>' +
+      `${inlineRunsXml(text, ctx)}</w:p>`
+    );
+  }
+
   return (
-    `<w:p>${pPr}${inlineRunsXml(text, ctx)}</w:p>`
+    `<w:p>${inlineRunsXml(text, ctx)}</w:p>`
   );
 }
 

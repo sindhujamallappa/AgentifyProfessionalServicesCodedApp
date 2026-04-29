@@ -25,21 +25,27 @@ export default function HomePage() {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const loadRef = useRef<((opts: { force: boolean }) => void) | null>(null);
-  // null = still loading the check, true = at least the ADD template is
-  // active and we can let users start a job, false = no active ADD template
+  // null = still loading the check, true = required document templates are
+  // active and we can let users start a job, false = a required template
   // and the upload form should be replaced with a "contact admin" notice.
-  // We intentionally only gate on ADD for now — ASDD/Test Cases stages will
-  // join the gate when their runtime paths migrate to the template system.
   const [templatesReady, setTemplatesReady] = useState<boolean | null>(null);
   const [templateError, setTemplateError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    loadActiveTemplate('add')
-      .then((active) => {
+    Promise.all([loadActiveTemplate('add'), loadActiveTemplate('asdd')])
+      .then(([add, asdd]) => {
         if (cancelled) return;
-        setTemplatesReady(active !== null);
-        setTemplateError(null);
+        const missing = [
+          !add ? 'ADD' : null,
+          !asdd ? 'ASDD' : null,
+        ].filter(Boolean);
+        setTemplatesReady(missing.length === 0);
+        setTemplateError(
+          missing.length > 0
+            ? `Missing active template: ${missing.join(', ')}`
+            : null,
+        );
       })
       .catch((err) => {
         if (cancelled) return;
@@ -381,7 +387,7 @@ function TemplatesNotConfiguredNotice({ detail }: { detail?: string | null }) {
         Templates not configured
       </h3>
       <p className="mt-2 max-w-sm text-sm text-uipath-slate">
-        The active ADD template is missing or cannot load its definition file.
+        The active ADD or ASDD template is missing or cannot load its definition file.
         Please repair or reactivate the company-wide template before starting a
         new job.
       </p>
@@ -391,7 +397,7 @@ function TemplatesNotConfiguredNotice({ detail }: { detail?: string | null }) {
         </p>
       ) : null}
       <p className="mt-3 text-[11px] uppercase tracking-wider text-uipath-muted">
-        Admins · Templates → ADD → Set as active
+        Admins · Templates → ADD / ASDD → Set as active
       </p>
     </div>
   );

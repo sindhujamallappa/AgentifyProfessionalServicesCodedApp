@@ -88,28 +88,28 @@ export function TemplateCard({
           </div>
         </div>
 
-        {/* Action row */}
-        <div className="mt-5 flex flex-wrap items-center gap-2">
+        {/* Action grid */}
+        <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Link
             to={`/templates/${record.Id}/edit`}
-            className={`inline-flex items-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-xs font-semibold transition ${
+            className={`inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md border bg-white px-3 py-1.5 text-xs font-semibold transition ${
               record.isActive
                 ? 'border-uipath-orange/40 text-uipath-orange hover:bg-uipath-orange/5'
                 : 'border-uipath-line text-uipath-ink hover:border-uipath-line2 hover:bg-uipath-cloud'
             }`}
           >
             <EditIcon />
-            {isAdmin ? 'Edit content' : 'View content'}
+            <span className="truncate">{isAdmin ? 'Edit content' : 'View content'}</span>
           </Link>
           {isAdmin && !archived && !record.isActive && (
             <button
               type="button"
               onClick={onSetActive}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-md bg-uipath-orange px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-uipath-orangeDark disabled:opacity-50"
+              className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md bg-uipath-orange px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-uipath-orangeDark disabled:opacity-50"
             >
               <CheckIcon />
-              Use this template
+              <span className="truncate">Use this template</span>
             </button>
           )}
           {isAdmin && record.isActive && (
@@ -118,10 +118,10 @@ export function TemplateCard({
               onClick={onDeactivate}
               disabled={busy}
               title="Take this template offline. New jobs will be blocked until you activate a template again."
-              className="inline-flex items-center gap-1.5 rounded-md border border-uipath-line bg-white px-3 py-1.5 text-xs font-semibold text-uipath-slate transition hover:bg-uipath-cloud disabled:opacity-50"
+              className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md border border-uipath-line bg-white px-3 py-1.5 text-xs font-semibold text-uipath-slate transition hover:bg-uipath-cloud disabled:opacity-50"
             >
               <PauseIcon />
-              Deactivate
+              <span className="truncate">Deactivate</span>
             </button>
           )}
           {isAdmin && !archived && !record.isActive && (
@@ -130,10 +130,10 @@ export function TemplateCard({
               onClick={onArchive}
               disabled={busy}
               title="Hide from the active list — files are kept and can be restored later"
-              className="inline-flex items-center gap-1.5 rounded-md border border-uipath-line bg-white px-3 py-1.5 text-xs font-semibold text-uipath-slate transition hover:bg-uipath-cloud disabled:opacity-50"
+              className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md border border-uipath-line bg-white px-3 py-1.5 text-xs font-semibold text-uipath-slate transition hover:bg-uipath-cloud disabled:opacity-50"
             >
               <ArchiveIcon />
-              Archive
+              <span className="truncate">Archive</span>
             </button>
           )}
           {isAdmin && !record.isActive && (
@@ -142,10 +142,10 @@ export function TemplateCard({
               onClick={onDelete}
               disabled={busy}
               title="Permanently remove this template and its files"
-              className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-uipath-danger/25 bg-white px-3 py-1.5 text-xs font-semibold text-uipath-danger transition hover:border-uipath-danger/50 hover:bg-uipath-danger/5 disabled:opacity-50"
+              className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md border border-uipath-danger/25 bg-white px-3 py-1.5 text-xs font-semibold text-uipath-danger transition hover:border-uipath-danger/50 hover:bg-uipath-danger/5 disabled:opacity-50"
             >
               <TrashIcon />
-              Delete
+              <span className="truncate">Delete</span>
             </button>
           )}
         </div>
