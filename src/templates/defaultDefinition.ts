@@ -22,6 +22,7 @@ import type {
   BlockSpec,
   SectionSpec,
   TemplateDefinition,
+  TemplateReferenceContent,
   TemplateKind,
 } from './types';
 
@@ -130,6 +131,7 @@ function buildDynamicBlock(
       index: parsedBlock.index,
       outputKey: id,
       columns: parsedBlock.tableHeaders!.map((name) => ({ name })),
+      referenceContent: referenceContentFromParsedBlock(parsedBlock),
       rules:
         'Fill from the source material. Use "To be completed by SME" where ' +
         'the source is silent. Apply NUMERIC FABRICATION BAN to any numeric cells.',
@@ -140,11 +142,28 @@ function buildDynamicBlock(
     id,
     index: parsedBlock.index,
     outputKey: id,
+    referenceContent: referenceContentFromParsedBlock(parsedBlock),
     maxChars: 2000,
     rules:
       'Use the source material. Keep concise — short paragraphs or bullets. ' +
       'Use "To be completed by SME" if the source does not cover this section.',
   };
+}
+
+function referenceContentFromParsedBlock(
+  parsedBlock: ParsedDocxSection['blocks'][number],
+): TemplateReferenceContent | undefined {
+  if (parsedBlock.kind === 'paragraph') {
+    const text = parsedBlock.text ?? '';
+    return text.trim().length > 0 ? { kind: 'paragraph', text } : undefined;
+  }
+
+  const headers = parsedBlock.tableHeaders ?? [];
+  const rows = parsedBlock.tableRows ?? [];
+  const allRows = rows.length > 0 ? rows : headers.length > 0 ? [headers] : [];
+  return allRows.length > 0
+    ? { kind: 'table', rows: allRows, truncated: parsedBlock.tableRowsTruncated }
+    : undefined;
 }
 
 function buildStaticBlock(
@@ -177,4 +196,3 @@ function buildStaticBlock(
       : {}),
   };
 }
-

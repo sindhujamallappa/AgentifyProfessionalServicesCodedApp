@@ -14,6 +14,7 @@ import type {
   DynamicTableBlockSpec,
   SectionSpec,
   TemplateDefinition,
+  TemplateReferenceContent,
 } from '../templates/types';
 
 export interface ImageRef {
@@ -187,6 +188,7 @@ function formatProseBlockRules(block: DynamicProseBlockSpec): string[] {
   if (block.maxChars) {
     lines.push(`Length: hard cap at ${block.maxChars} characters.`);
   }
+  lines.push(...formatReferenceContent(block.referenceContent));
   if (block.rules) lines.push(block.rules);
   return lines;
 }
@@ -197,6 +199,7 @@ function formatTableBlockRules(block: DynamicTableBlockSpec): string[] {
     `Type: a single markdown table with EXACTLY ${cols.length} column(s).`,
     `Header row: \`| ${cols.join(' | ')} |\``,
   ];
+  lines.push(...formatReferenceContent(block.referenceContent));
   const hints = block.columns
     .filter((c) => c.hint)
     .map((c) => `  - \`${c.name}\`: ${c.hint}`);
@@ -221,8 +224,70 @@ function formatDiagramBlockRules(block: DynamicDiagramBlockSpec): string[] {
     'Type: a single mermaid fenced code block.',
     'Start with `flowchart TD` so the diagram flows top to bottom.',
   ];
+  lines.push(...formatReferenceContent(block.referenceContent));
   if (block.rules) lines.push(block.rules);
   return lines;
+}
+
+const REFERENCE_TEXT_MAX_CHARS = 2_000;
+const REFERENCE_CELL_MAX_CHARS = 500;
+
+function formatReferenceContent(referenceContent?: TemplateReferenceContent): string[] {
+  if (!referenceContent) return [];
+  if (referenceContent.kind === 'paragraph') {
+    const text = referenceContent.text.trim();
+    if (!text) return [];
+    return [
+      'Template reference text from the uploaded template:',
+      truncateForPrompt(text, REFERENCE_TEXT_MAX_CHARS),
+      'Use this as context for the block. Do not copy placeholder text verbatim unless the block rules ask you to preserve it.',
+    ];
+  }
+
+  const rows = normaliseReferenceRows(referenceContent.rows);
+  if (rows.length === 0) return [];
+  return [
+    'Template reference table from the uploaded template:',
+    rowsToMarkdownTable(rows),
+    ...(referenceContent.truncated
+      ? ['Reference table is truncated to the first rows captured from the template preview.']
+      : []),
+    'Use this table as row/cell context. If the block rules mention existing rows, item values, locked columns, or preserving row order, this reference table is the source of truth.',
+    'Do not trim referenced rows or rewrite locked values unless the block rules explicitly allow it.',
+  ];
+}
+
+function normaliseReferenceRows(rows: string[][]): string[][] {
+  return rows
+    .filter((row) => row.some((cell) => (cell ?? '').trim().length > 0))
+    .map((row) =>
+      row.map((cell) =>
+        truncateForPrompt((cell ?? '').replace(/\s+/g, ' ').trim(), REFERENCE_CELL_MAX_CHARS),
+      ),
+    );
+}
+
+function rowsToMarkdownTable(rows: string[][]): string {
+  const colCount = Math.max(...rows.map((row) => row.length), 1);
+  const normalised = rows.map((row) =>
+    Array.from({ length: colCount }, (_, i) => escapeMarkdownTableCell(row[i] ?? '')),
+  );
+  const header = normalised[0] ?? Array.from({ length: colCount }, (_, i) => `Column ${i + 1}`);
+  const body = normalised.slice(1);
+  return [
+    `| ${header.join(' | ')} |`,
+    `| ${header.map(() => '---').join(' | ')} |`,
+    ...body.map((row) => `| ${row.join(' | ')} |`),
+  ].join('\n');
+}
+
+function escapeMarkdownTableCell(value: string): string {
+  return value.replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+}
+
+function truncateForPrompt(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  return `${value.slice(0, maxChars)}...`;
 }
 
 function buildSchemaBlock(blocks: DynamicBlockHandle[]): string {

@@ -90,9 +90,11 @@ interface BlockBase {
   removed?: boolean;
 }
 
-export type StaticOverrideContent =
+export type TemplateReferenceContent =
   | { kind: 'paragraph'; text: string }
-  | { kind: 'table'; rows: string[][] };
+  | { kind: 'table'; rows: string[][]; truncated?: boolean };
+
+export type StaticOverrideContent = TemplateReferenceContent;
 
 /**
  * Static block: keep the template's original paragraph or table verbatim,
@@ -110,6 +112,8 @@ export interface DynamicProseBlockSpec extends BlockBase {
   kind: 'dynamic_prose';
   /** Key under which the LLM's value appears in content_json. */
   outputKey: string;
+  /** Original template content for this dynamic block, sent as generation context. */
+  referenceContent?: TemplateReferenceContent;
   /** Per-block rule string fed into the prompt for this block. */
   rules?: string;
   /** Hard char cap (default 2000 — matches current ADD per-section cap). */
@@ -120,6 +124,8 @@ export interface DynamicProseBlockSpec extends BlockBase {
 export interface DynamicTableBlockSpec extends BlockBase {
   kind: 'dynamic_table';
   outputKey: string;
+  /** Original template rows for this dynamic table, sent as generation context. */
+  referenceContent?: TemplateReferenceContent;
   /** Column headers. The COUNT determines how many columns the LLM emits;
    *  the wording is what we use as the header row in the export. */
   columns: TableColumnSpec[];
@@ -141,6 +147,8 @@ export interface TableColumnSpec {
 export interface DynamicDiagramBlockSpec extends BlockBase {
   kind: 'dynamic_diagram';
   outputKey: string;
+  /** Original template content for this dynamic block, sent as generation context. */
+  referenceContent?: TemplateReferenceContent;
   diagramType: 'flowchart_lr' | 'flowchart_td';
   rules?: string;
 }

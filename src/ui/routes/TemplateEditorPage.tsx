@@ -12,6 +12,7 @@ import type {
   BlockSpec,
   SectionSpec,
   TemplateDefinition,
+  TemplateReferenceContent,
 } from '../../templates/types';
 import { BlockEditor } from '../components/templates/BlockEditor';
 
@@ -120,6 +121,13 @@ export default function TemplateEditorPage() {
       };
     });
   }, [parsedSections, definition]);
+
+  useEffect(() => {
+    if (!definition || !parsedSections || recordKind === 'test_cases') return;
+    const next = withReferenceContent(definition, parsedSections);
+    if (!next.changed) return;
+    setDefinition(next.definition);
+  }, [definition, parsedSections, recordKind]);
 
   const toggleSectionRemoved = useCallback(
     (sectionIdx: number) => {
@@ -233,9 +241,13 @@ export default function TemplateEditorPage() {
     setSaveStatus('saving');
     setSaveMessage(null);
     try {
+      const enriched =
+        parsedSections && recordKind !== 'test_cases'
+          ? withReferenceContent(definition, parsedSections).definition
+          : definition;
       const toSave: TemplateDefinition = {
-        ...definition,
-        promptVersion: bumpVersion(definition.promptVersion),
+        ...enriched,
+        promptVersion: bumpVersion(enriched.promptVersion),
       };
       await updateTemplateDefinition(id, toSave);
       // Intentionally NOT calling setDefinition() after a save — that would
@@ -251,7 +263,7 @@ export default function TemplateEditorPage() {
     } finally {
       setSaving(false);
     }
-  }, [definition, id]);
+  }, [definition, id, parsedSections, recordKind]);
 
   // Mark dirty whenever the definition changes after the initial load. This
   // drives the "Unsaved changes" indicator + enables/disables the Save
@@ -648,6 +660,87 @@ function synthesiseParsedBlock(spec: BlockSpec): ParsedDocxBlock {
     preview: '(user-added block — fill in content on the left)',
     text: '',
   };
+}
+
+function withReferenceContent(
+  definition: TemplateDefinition,
+  parsedSections: ParsedDocxSection[],
+): { definition: TemplateDefinition; changed: boolean } {
+  const parsedByHeading = new Map(
+    parsedSections.map((section) => [
+      `${section.heading.level}|${section.heading.text}`,
+      section,
+    ]),
+  );
+
+  let changed = false;
+  const sections = definition.sections.map((section) => {
+    const parsed = parsedByHeading.get(`${section.heading.level}|${section.heading.text}`);
+    if (!parsed) return section;
+
+    let sectionChanged = false;
+    const blocks = section.blocks.map((block) => {
+      if (block.kind === 'static') return block;
+
+      const parsedBlock = parsed.blocks.find((candidate) => candidate.index === block.index);
+      const referenceContent = parsedBlock
+        ? referenceContentFromParsedBlock(parsedBlock)
+        : undefined;
+      if (!referenceContent || referenceContentEquals(block.referenceContent, referenceContent)) {
+        return block;
+      }
+
+      sectionChanged = true;
+      return { ...block, referenceContent };
+    });
+
+    if (!sectionChanged) return section;
+    changed = true;
+    return { ...section, blocks };
+  });
+
+  return changed ? { definition: { ...definition, sections }, changed } : { definition, changed };
+}
+
+function referenceContentFromParsedBlock(
+  parsed: ParsedDocxBlock,
+): TemplateReferenceContent | undefined {
+  if (parsed.kind === 'paragraph') {
+    const text = parsed.text ?? '';
+    return text.trim().length > 0 ? { kind: 'paragraph', text } : undefined;
+  }
+
+  const headers = parsed.tableHeaders ?? [];
+  const rows = parsed.tableRows ?? [];
+  const allRows = rows.length > 0 ? rows : headers.length > 0 ? [headers] : [];
+  if (allRows.length === 0) return undefined;
+  return {
+    kind: 'table',
+    rows: allRows.map((row) => row.map((cell) => cell ?? '')),
+    ...(parsed.tableRowsTruncated ? { truncated: true } : {}),
+  };
+}
+
+function referenceContentEquals(
+  left: TemplateReferenceContent | undefined,
+  right: TemplateReferenceContent,
+): boolean {
+  if (!left || left.kind !== right.kind) return false;
+  if (left.kind === 'paragraph') {
+    return right.kind === 'paragraph' && left.text === right.text;
+  }
+  if (right.kind !== 'table') return false;
+  if ((left.truncated ?? false) !== (right.truncated ?? false)) return false;
+  if (left.rows.length !== right.rows.length) return false;
+  for (let r = 0; r < left.rows.length; r++) {
+    const leftRow = left.rows[r] ?? [];
+    const rightRow = right.rows[r] ?? [];
+    if (leftRow.length !== rightRow.length) return false;
+    for (let c = 0; c < leftRow.length; c++) {
+      if ((leftRow[c] ?? '') !== (rightRow[c] ?? '')) return false;
+    }
+  }
+  return true;
 }
 
 function SectionTrashIcon() {

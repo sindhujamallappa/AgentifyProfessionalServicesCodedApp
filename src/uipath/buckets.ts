@@ -194,9 +194,35 @@ export async function listProjectFiles(
 ): Promise<string[]> {
   assertSafeSegment(projectId, 'projectId');
   const buckets = await getBuckets();
-  const prefix = `projects/${projectId}/`;
-  const result = await buckets.getFileMetaData(ctx.bucketId, ctx.folderId, { prefix });
-  return result.items.map((item) => item.path).filter(Boolean);
+  const normalizedPrefix = `projects/${projectId}/`;
+  const prefixes = [`/${normalizedPrefix}`, normalizedPrefix];
+  const paths = new Set<string>();
+
+  const results = await Promise.allSettled(
+    prefixes.map((prefix) => buckets.getFileMetaData(ctx.bucketId, ctx.folderId, { prefix })),
+  );
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue;
+    for (const item of result.value.items ?? []) {
+      if (item.path?.replace(/^\/+/, '').startsWith(normalizedPrefix)) {
+        paths.add(item.path);
+      }
+    }
+  }
+
+  // Some Orchestrator tenants are picky about prefix shape. If both targeted
+  // lookups come back empty, fall back to a full metadata scan and filter
+  // client-side so delete does not orphan project files.
+  if (paths.size === 0) {
+    const allFiles = await buckets.getFileMetaData(ctx.bucketId, ctx.folderId);
+    for (const item of allFiles.items ?? []) {
+      if (item.path?.replace(/^\/+/, '').startsWith(normalizedPrefix)) {
+        paths.add(item.path);
+      }
+    }
+  }
+
+  return [...paths];
 }
 
 // The SDK's Buckets class doesn't expose a `deleteFile` method (only get /
@@ -213,22 +239,34 @@ export async function deleteBucketFile(
     getBaseUrl(),
     getOrgTenantPath(),
   ]);
-  const url =
-    `${baseUrl}/${orgTenant}/orchestrator_/odata/Buckets(${ctx.bucketId})` +
-    `/UiPath.Server.Configuration.OData.DeleteFile?path=${encodeURIComponent(trimmed)}`;
-  const res = await fetch(url, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'X-UIPATH-OrganizationUnitId': String(ctx.folderId),
-    },
-  });
-  // Treat 404 as success — the file is already gone, which is the
-  // post-condition we want anyway.
-  if (!res.ok && res.status !== 404) {
+  const candidates = path.startsWith('/') ? [path, trimmed] : [path, `/${trimmed}`];
+  let lastError: string | null = null;
+  let sawNotFound = false;
+
+  for (const candidate of [...new Set(candidates)]) {
+    const url =
+      `${baseUrl}/${orgTenant}/orchestrator_/odata/Buckets(${ctx.bucketId})` +
+      `/UiPath.Server.Configuration.OData.DeleteFile?path=${encodeURIComponent(candidate)}`;
+    const res = await fetch(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-UIPATH-OrganizationUnitId': String(ctx.folderId),
+      },
+    });
+    if (res.ok) return;
+    if (res.status === 404) {
+      sawNotFound = true;
+      continue;
+    }
     const body = await res.text().catch(() => '');
-    throw new Error(`DeleteFile ${res.status} ${res.statusText} for ${trimmed}: ${body.slice(0, 200)}`);
+    lastError = `DeleteFile ${res.status} ${res.statusText} for ${candidate}: ${body.slice(0, 200)}`;
   }
+
+  // Treat "not found in either path shape" as success: the desired post-
+  // condition is that the blob no longer exists.
+  if (sawNotFound && !lastError) return;
+  throw new Error(lastError ?? `DeleteFile failed for ${trimmed}`);
 }
 
 // Removes every blob under projects/{projectId}/. Concurrency-capped so we

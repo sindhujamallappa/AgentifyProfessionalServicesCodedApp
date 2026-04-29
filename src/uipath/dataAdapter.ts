@@ -826,17 +826,20 @@ export async function deleteJob(id: string): Promise<void> {
   const repo = getEntityRepo();
   let stageIds: string[] = [];
 
-  // 1. Best-effort bucket purge. Storage cleanup should not keep an old job
-  //    visible forever when the user explicitly deletes it.
+  // 1. Bucket purge is required before entity rows are removed. If storage
+  //    cleanup fails, keep the Data Fabric rows so the user can retry instead
+  //    of orphaning bucket files with no job record pointing to them.
   try {
     const result = await deleteProjectFiles(defaultBucketContext(), id);
     if (result.failed > 0) {
-      console.warn(
-        `[deleteJob] bucket cleanup partial: deleted ${result.deleted}, failed ${result.failed}`,
+      throw new Error(
+        `bucket cleanup partial: deleted ${result.deleted}, failed ${result.failed}`,
       );
     }
   } catch (err) {
-    console.warn('[deleteJob] bucket cleanup failed:', err);
+    throw new Error(
+      `Storage bucket cleanup failed for job ${id}: ${err instanceof Error ? err.message : err}`,
+    );
   }
 
   try {

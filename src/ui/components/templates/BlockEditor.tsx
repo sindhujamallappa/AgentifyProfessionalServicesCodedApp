@@ -3,6 +3,7 @@ import type {
   DynamicTableBlockSpec,
   StaticBlockSpec,
   StaticOverrideContent,
+  TemplateReferenceContent,
 } from '../../../templates/types';
 import type { ParsedDocxBlock } from '../../../templates/parseDocxBlocks';
 
@@ -211,7 +212,13 @@ function switchKind(
       ? current.outputKey
       : suggestedOutputKey ?? `block_${parsed.index}`;
   if (next === 'dynamic_prose') {
-    onChange({ ...base, kind: 'dynamic_prose', outputKey: carriedKey, maxChars: 2000 });
+    onChange({
+      ...base,
+      kind: 'dynamic_prose',
+      outputKey: carriedKey,
+      referenceContent: referenceContentFromParsedBlock(parsed),
+      maxChars: 2000,
+    });
     return;
   }
   if (next === 'dynamic_table') {
@@ -224,6 +231,7 @@ function switchKind(
       kind: 'dynamic_table',
       outputKey: carriedKey,
       columns: cols,
+      referenceContent: referenceContentFromParsedBlock(parsed),
     });
     return;
   }
@@ -231,8 +239,28 @@ function switchKind(
     ...base,
     kind: 'dynamic_diagram',
     outputKey: carriedKey,
+    referenceContent: referenceContentFromParsedBlock(parsed),
     diagramType: 'flowchart_td',
   });
+}
+
+function referenceContentFromParsedBlock(
+  parsed: ParsedDocxBlock,
+): TemplateReferenceContent | undefined {
+  if (parsed.kind === 'paragraph') {
+    const text = parsed.text ?? '';
+    return text.trim().length > 0 ? { kind: 'paragraph', text } : undefined;
+  }
+
+  const headers = parsed.tableHeaders ?? [];
+  const rows = parsed.tableRows ?? [];
+  const allRows = rows.length > 0 ? rows : headers.length > 0 ? [headers] : [];
+  if (allRows.length === 0) return undefined;
+  return {
+    kind: 'table',
+    rows: allRows.map((row) => row.map((cell) => cell ?? '')),
+    ...(parsed.tableRowsTruncated ? { truncated: true } : {}),
+  };
 }
 
 function DynamicEditor({

@@ -400,7 +400,12 @@ function autoStaticKeysForHeading(
 
 /** Per-column shell captured from a template data row — used to wrap a
  *  generated cell so width/shading/paragraph alignment all follow template. */
-type CellShell = { tcPr: string; pPr: string };
+type CellShell = {
+  tcPr: string;
+  pPr: string;
+  /** True when the template cell uses Word auto-numbering. */
+  autoNumbered: boolean;
+};
 
 /**
  * Captured fragments from a template's existing example table for a section.
@@ -1234,7 +1239,7 @@ function extractFirstSectionTable(
       // First <w:p>'s <w:pPr> — preserves alignment, indent, paragraph style.
       const firstPInner = /<w:p\b[^>]*>([\s\S]*?)<\/w:p>/.exec(inner)?.[1] ?? '';
       const pPr = /<w:pPr\b[^>]*>[\s\S]*?<\/w:pPr>/.exec(firstPInner)?.[0] ?? '';
-      shells.push({ tcPr, pPr });
+      shells.push({ tcPr, pPr, autoNumbered: /<w:numPr\b/.test(inner) });
     }
     return shells;
   });
@@ -1251,30 +1256,116 @@ function extractFirstSectionTable(
  * Heading1 (it sits right after the cover page + TOC, which already do their
  * own section/page breaks — adding one here would leave a blank page). Also
  * skips Heading1 paragraphs inside table cells, where a page-break makes no
- * sense. Idempotent: a paragraph that already has `<w:pageBreakBefore/>` is
- * left untouched.
+ * sense. If the template already has a hard page boundary immediately before a
+ * Heading1, any duplicate `<w:pageBreakBefore/>` is removed so Word does not
+ * insert an empty page.
  */
 function injectH1PageBreaks(xml: string): string {
   const tables = findTableRanges(xml);
   let firstH1Seen = false;
-  return xml.replace(
-    /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g,
-    (match, offset: number) => {
-      if (!/<w:pStyle\s+w:val="Heading1"/.test(match)) return match;
-      if (isInsideTable(offset, tables)) return match;
-      if (!firstH1Seen) {
-        firstH1Seen = true;
-        return match;
-      }
-      if (/<w:pageBreakBefore\b/.test(match)) return match;
+  const blocks = collectBodyFlowBlocks(xml, tables);
+  const replacements: Array<{ start: number; end: number; xml: string }> = [];
+
+  for (let i = 0; i < blocks.length; i++) {
+    const block = blocks[i]!;
+    if (block.type !== 'p') continue;
+    if (!/<w:pStyle\s+w:val="Heading1"/.test(block.xml)) continue;
+
+    const hasPageBreakBefore = /<w:pageBreakBefore\b/.test(block.xml);
+    const alreadySeparated = hasHardPageBoundaryBefore(blocks, i);
+    let next = block.xml;
+
+    if (alreadySeparated && hasPageBreakBefore) {
+      next = removePageBreakBefore(next);
+    } else if (!firstH1Seen && !hasPageBreakBefore) {
+      // First top-level section normally follows the cover/TOC boundary.
+    } else if (!hasPageBreakBefore && !alreadySeparated) {
       // <w:pStyle> always lives inside <w:pPr>, so a Heading1 paragraph is
       // guaranteed to have a <w:pPr> opening we can prepend into.
-      return match.replace(
+      next = next.replace(
         /<w:pPr\b[^>]*>/,
         (pPrOpen) => `${pPrOpen}<w:pageBreakBefore/>`,
       );
-    },
-  );
+    }
+
+    firstH1Seen = true;
+    if (next !== block.xml) replacements.push({ start: block.start, end: block.end, xml: next });
+  }
+
+  return applyXmlReplacements(xml, replacements);
+}
+
+type BodyFlowBlock = {
+  type: 'p' | 'tbl';
+  start: number;
+  end: number;
+  xml: string;
+};
+
+function collectBodyFlowBlocks(xml: string, tables: Array<[number, number]>): BodyFlowBlock[] {
+  const bodyStart = xml.indexOf('<w:body>');
+  const bodyEnd = xml.indexOf('</w:body>');
+  const from = bodyStart >= 0 ? bodyStart : 0;
+  const to = bodyEnd >= 0 ? bodyEnd : xml.length;
+  const blocks: BodyFlowBlock[] = [];
+
+  for (const [start, end] of tables) {
+    if (start >= from && end <= to) blocks.push({ type: 'tbl', start, end, xml: xml.slice(start, end) });
+  }
+
+  const paraRe = /<w:p\b[^>]*>[\s\S]*?<\/w:p>/g;
+  paraRe.lastIndex = from;
+  let m: RegExpExecArray | null;
+  while ((m = paraRe.exec(xml)) !== null) {
+    if (m.index >= to) break;
+    if (isInsideTable(m.index, tables)) continue;
+    blocks.push({ type: 'p', start: m.index, end: m.index + m[0].length, xml: m[0] });
+  }
+
+  blocks.sort((a, b) => a.start - b.start);
+  return blocks;
+}
+
+function hasHardPageBoundaryBefore(blocks: BodyFlowBlock[], index: number): boolean {
+  for (let i = index - 1; i >= 0; i--) {
+    const block = blocks[i]!;
+    if (block.type === 'tbl') return false;
+    if (paragraphHasHardPageBoundary(block.xml)) return true;
+    if (isIgnorableBlankParagraph(block.xml)) continue;
+    return false;
+  }
+  return false;
+}
+
+function paragraphHasHardPageBoundary(xml: string): boolean {
+  return /<w:br\b[^>]*w:type="page"/.test(xml) || /<w:sectPr\b/.test(xml);
+}
+
+function isIgnorableBlankParagraph(xml: string): boolean {
+  if (paragraphHasHardPageBoundary(xml)) return false;
+  if (/<w:(drawing|pict|object|tab|br|fldChar)\b/.test(xml)) return false;
+
+  const textRe = /<w:t[^>]*>([\s\S]*?)<\/w:t>/g;
+  let m: RegExpExecArray | null;
+  while ((m = textRe.exec(xml)) !== null) {
+    if (decodeXmlEntities(m[1] ?? '').trim()) return false;
+  }
+  return true;
+}
+
+function removePageBreakBefore(xml: string): string {
+  return xml.replace(/<w:pageBreakBefore\b[^>]*(?:\/>|><\/w:pageBreakBefore>)/g, '');
+}
+
+function applyXmlReplacements(
+  xml: string,
+  replacements: Array<{ start: number; end: number; xml: string }>,
+): string {
+  let out = xml;
+  for (const rep of [...replacements].sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, rep.start) + rep.xml + out.slice(rep.end);
+  }
+  return out;
 }
 
 function findBodyHeadings(xml: string): HeadingHit[] {
@@ -1717,6 +1808,75 @@ function bodyMarkdownToXml(
   return out;
 }
 
+function isManualNumberOnlyCell(value: string): boolean {
+  const normalized = value
+    .trim()
+    .replace(/^\*\*(.*?)\*\*$/g, '$1')
+    .replace(/^__(.*?)__$/g, '$1')
+    .replace(/^`(.*?)`$/g, '$1')
+    .trim();
+
+  return /^\d+[.)]?$/.test(normalized);
+}
+
+type TableRenderOptions = {
+  preserveOriginalImages?: boolean;
+  centerImageCells?: boolean;
+};
+
+function tableCellImageCtx(
+  ctx: ImageRenderCtx | undefined,
+  opts: TableRenderOptions,
+): ImageRenderCtx | undefined {
+  if (!ctx) return undefined;
+  return {
+    resolved: ctx.resolved,
+    mermaid: ctx.mermaid,
+    maxWidthEmu: opts.preserveOriginalImages
+      ? Number.POSITIVE_INFINITY
+      : IMAGE_CELL_MAX_EMU,
+  };
+}
+
+function containsImageMarkdown(value: string): boolean {
+  return /!\[[^\]]*\]\(image:\/\//.test(value);
+}
+
+function centeredParagraphPr(pPr: string): string {
+  if (!pPr.trim()) return '<w:pPr><w:jc w:val="center"/></w:pPr>';
+
+  const centered = '<w:jc w:val="center"/>';
+  const jcRe = /<w:jc\b[^>]*(?:\/>|>[\s\S]*?<\/w:jc>)/;
+  if (jcRe.test(pPr)) return pPr.replace(jcRe, centered);
+  if (/<\/w:pPr>\s*$/.test(pPr)) return pPr.replace(/<\/w:pPr>\s*$/, `${centered}</w:pPr>`);
+  return `<w:pPr>${centered}</w:pPr>`;
+}
+
+function cellParagraphPr(cellText: string, pPr: string, opts: TableRenderOptions): string {
+  return opts.centerImageCells && containsImageMarkdown(cellText)
+    ? centeredParagraphPr(pPr)
+    : pPr;
+}
+
+function normalizedTableHeader(value: string): string {
+  return value
+    .replace(/\*\*/g, '')
+    .toLowerCase()
+    .replace(/&amp;/g, ' and ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function isKeystrokeStepsTable(headerRow: string[]): boolean {
+  const headers = headerRow.map(normalizedTableHeader);
+  return (
+    headers.some((header) => header === 'step ref' || header === 'step reference') &&
+    headers.includes('process step') &&
+    headers.includes('input output') &&
+    headers.includes('description')
+  );
+}
+
 /**
  * Emit a table that reuses the template's tblPr / tblGrid / header row
  * verbatim, generating only the data rows from agent content. The data-row
@@ -1728,10 +1888,9 @@ function renderTableWithTemplate(
   tpl: AddTableTpl,
   agentDataRows: string[][],
   ctx?: ImageRenderCtx,
+  opts: TableRenderOptions = {},
 ): string {
-  const cellCtx: ImageRenderCtx | undefined = ctx
-    ? { resolved: ctx.resolved, maxWidthEmu: IMAGE_CELL_MAX_EMU }
-    : undefined;
+  const cellCtx = tableCellImageCtx(ctx, opts);
   const sizedHeader = applyRunFontSize(tpl.headerRow, TABLE_HEADER_FONT_HP);
   const parts: string[] = ['<w:tbl>', tpl.tblPr, tpl.tblGrid, sizedHeader];
   // The first captured shell (template's first data row) usually carries the
@@ -1750,8 +1909,11 @@ function renderTableWithTemplate(
     const row = agentDataRows[r]!;
     parts.push('<w:tr>');
     for (let c = 0; c < tpl.colCount; c++) {
-      const shell = shells[c] ?? { tcPr: '', pPr: '' };
-      const cellText = row[c] ?? '';
+      const shell = shells[c] ?? { tcPr: '', pPr: '', autoNumbered: false };
+      const rawCellText = row[c] ?? '';
+      const cellText =
+        shell.autoNumbered && isManualNumberOnlyCell(rawCellText) ? '' : rawCellText;
+      const pPr = cellParagraphPr(cellText, shell.pPr, opts);
       // Suppress placeholder colourising inside template-styled cells —
       // the template's neutral aesthetic should win, otherwise "To be
       // completed by SME" / "TBD" tokens show up bright orange against
@@ -1759,7 +1921,7 @@ function renderTableWithTemplate(
       // actionable callout.
       const inner = inlineRunsXml(cellText, cellCtx, { colorizePlaceholders: false });
       const sizedInner = applyRunFontSize(inner, TABLE_BODY_FONT_HP);
-      parts.push(`<w:tc>${shell.tcPr}<w:p>${shell.pPr}${sizedInner}</w:p></w:tc>`);
+      parts.push(`<w:tc>${shell.tcPr}<w:p>${pPr}${sizedInner}</w:p></w:tc>`);
     }
     parts.push('</w:tr>');
   }
@@ -1805,6 +1967,10 @@ function renderTableXml(
   }
 
   const colCount = Math.max(...dataRows.map((r) => r.length));
+  const isKeystrokeTable = isKeystrokeStepsTable(headerRow);
+  const tableOpts: TableRenderOptions = isKeystrokeTable
+    ? { preserveOriginalImages: true, centerImageCells: true }
+    : {};
 
   // Template-aware path: when we captured the section's existing template
   // table AND the agent's column count matches, reuse the template's
@@ -1813,7 +1979,7 @@ function renderTableXml(
   // to the original template — the user-visible "make it look the same"
   // outcome. Otherwise fall through to the brand-default styling below.
   if (tableTpl && tableTpl.colCount === colCount) {
-    return renderTableWithTemplate(tableTpl, dataRows.slice(1), ctx);
+    return renderTableWithTemplate(tableTpl, dataRows.slice(1), ctx, tableOpts);
   }
 
   const cellWidthPct = Math.floor(5000 / colCount); // pct*50 (5000 = 100%)
@@ -1834,6 +2000,8 @@ function renderTableXml(
   for (let c = 0; c < colCount; c++) xml += '<w:gridCol w:w="2000"/>';
   xml += '</w:tblGrid>';
 
+  const fallbackCellCtx = tableCellImageCtx(ctx, tableOpts);
+
   dataRows.forEach((row, rowIdx) => {
     xml += '<w:tr>';
     for (let c = 0; c < colCount; c++) {
@@ -1847,13 +2015,12 @@ function renderTableXml(
       if (isHeader) {
         xml += `<w:p><w:r><w:rPr><w:b/><w:color w:val="FFFFFF"/><w:sz w:val="${TABLE_HEADER_FONT_HP}"/><w:szCs w:val="${TABLE_HEADER_FONT_HP}"/></w:rPr><w:t xml:space="preserve">${xmlEscape(cellText)}</w:t></w:r></w:p>`;
       } else {
-        // Cells get a tighter image cap so a 1200px screenshot doesn't
-        // blow out the column width.
-        const cellCtx: ImageRenderCtx | undefined = ctx
-          ? { resolved: ctx.resolved, maxWidthEmu: IMAGE_CELL_MAX_EMU }
-          : undefined;
-        const sized = applyRunFontSize(inlineRunsXml(cellText, cellCtx), TABLE_BODY_FONT_HP);
-        xml += `<w:p>${sized}</w:p>`;
+        // Non-keystroke cells get a tighter image cap so a 1200px screenshot
+        // does not blow out regular tables. Keystroke screenshots preserve
+        // their source dimensions per the template export requirement.
+        const pPr = cellParagraphPr(cellText, '', tableOpts);
+        const sized = applyRunFontSize(inlineRunsXml(cellText, fallbackCellCtx), TABLE_BODY_FONT_HP);
+        xml += `<w:p>${pPr}${sized}</w:p>`;
       }
       xml += '</w:tc>';
     }
