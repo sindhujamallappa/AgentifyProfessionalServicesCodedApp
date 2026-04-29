@@ -18,9 +18,22 @@ import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { SectionEditor, preloadSectionEditorAssets } from "./SectionEditor";
 import { IssueBadge } from "./IssueBadge";
 import { JobImage } from "./JobImage";
+import { DocxPreviewModal } from "./DocxPreviewModal";
+import { ReviewPlaceholderLink } from "./ReviewPlaceholderLink";
+import { buildStageDocx } from "../../export/docx";
+import {
+  buildStageDocxInputFromContent,
+  processNameFromDocumentTitle,
+} from "../../export/stageDocxInput";
 import { DELETED_SECTION_MARKER, isDeletedSectionValue } from "../../shared/sectionDeletion";
 
 const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
+const markdownPreviewComponents = {
+  img: JobImage as any,
+  pre: MermaidPre as any,
+  code: MermaidCode as any,
+  a: ReviewPlaceholderLink as any,
+};
 
 const EDITOR_FOCUS_DELAY_MS = 180;
 
@@ -688,6 +701,10 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
     Record<string, Date>
   >({});
   const [sectionSaving, setSectionSaving] = useState<Set<string>>(() => new Set());
+  const [wordPreviewOpen, setWordPreviewOpen] = useState(false);
+  const [wordPreviewBlob, setWordPreviewBlob] = useState<Blob | null>(null);
+  const [wordPreviewLoading, setWordPreviewLoading] = useState(false);
+  const [wordPreviewError, setWordPreviewError] = useState<string | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
@@ -1043,6 +1060,53 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
     await queueLatestSectionSave(nextDict, key);
   }
 
+  async function openWordPreview() {
+    setWordPreviewOpen(true);
+    setWordPreviewBlob(null);
+    setWordPreviewError(null);
+    setWordPreviewLoading(true);
+
+    try {
+      if (sectionTimerRef.current) {
+        clearTimeout(sectionTimerRef.current);
+        sectionTimerRef.current = null;
+      }
+      if (editStartTimerRef.current) {
+        clearTimeout(editStartTimerRef.current);
+        editStartTimerRef.current = null;
+      }
+
+      let previewContent = content;
+      let keyForPreviewSave = "";
+      if (editingKey != null) {
+        const key = editingKey;
+        keyForPreviewSave = key;
+        previewContent = { ...content, [key]: editingDraft };
+        setContent(previewContent);
+        setEditingKey(null);
+        setPendingEditKey(null);
+        await queueLatestSectionSave(previewContent, key);
+      } else if (sectionSaveDrainRef.current) {
+        await sectionSaveDrainRef.current;
+      }
+
+      const orderedKeys = schema.groups.flatMap((group) => group.keys);
+      const input = buildStageDocxInputFromContent({
+        kind: stage.kind,
+        content: persistableContentDict(previewContent, keyForPreviewSave),
+        documentTitle: displayDocumentTitle,
+        processName: processNameFromDocumentTitle(displayDocumentTitle),
+        orderedKeys,
+      });
+      const blob = await buildStageDocx(input);
+      setWordPreviewBlob(blob);
+    } catch (e) {
+      setWordPreviewError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setWordPreviewLoading(false);
+    }
+  }
+
   function toggleCollapsed(key: string) {
     setCollapsed((prev) => {
       const n = new Set(prev);
@@ -1143,6 +1207,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
   const showSectionIndex = !sectionIndexHidden && !sectionIndexAutoHidden;
 
   return (
+    <>
     <div className="rounded-lg border border-line2 bg-gradient-to-br from-uipath-cloud/90 via-surface to-uipath-cloud/50 p-4 shadow-card sm:p-5">
       <div className="mb-4 overflow-hidden rounded-lg border border-line2 bg-surface/95 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line2 bg-gradient-to-r from-uipath-ink via-uipath-ink to-uipath-navyLight px-5 py-4 text-white">
@@ -1183,6 +1248,24 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => void openWordPreview()}
+              disabled={wordPreviewLoading}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-3 py-2 text-xs font-semibold text-white transition hover:border-uipath-orange hover:text-uipath-orange disabled:cursor-not-allowed disabled:opacity-55"
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                viewBox="0 0 20 20"
+                fill="currentColor"
+                className="h-3.5 w-3.5"
+                aria-hidden
+              >
+                <path d="M4.5 2.75A1.75 1.75 0 0 1 6.25 1h5.69c.464 0 .909.184 1.237.513l2.31 2.31c.329.328.513.773.513 1.237v3.69a.75.75 0 0 1-1.5 0V5.5h-2.25A1.75 1.75 0 0 1 10.5 3.75V2.5H6.25a.25.25 0 0 0-.25.25v14.5c0 .138.112.25.25.25h3.5a.75.75 0 0 1 0 1.5h-3.5a1.75 1.75 0 0 1-1.75-1.75V2.75Z" />
+                <path d="M12.25 2.81v.94c0 .138.112.25.25.25h.94l-1.19-1.19ZM14 10.5a3.5 3.5 0 1 0 2.17 6.25l1.54 1.54a.75.75 0 0 0 1.06-1.06l-1.54-1.54A3.5 3.5 0 0 0 14 10.5Zm-2 3.5a2 2 0 1 1 4 0 2 2 0 0 1-4 0Z" />
+              </svg>
+              {wordPreviewLoading ? "Preparing..." : "Preview Word"}
+            </button>
             {sectionIndexAutoHidden ? (
               <span className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-white/55">
                 <IndexPanelIcon className="h-3.5 w-3.5" />
@@ -1412,7 +1495,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
                         </div>
                       ) : (
                         <div className="prose prose-sm dark:prose-invert max-w-none streamdown-live">
-                          <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>
+                          <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={markdownPreviewComponents}>
                             {rewriteImageUrlsForRender(resolvedIntro)}
                           </Streamdown>
                         </div>
@@ -1584,7 +1667,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
                                     </div>
                                   ) : (
                                     <div className="prose prose-sm dark:prose-invert max-w-none streamdown-live">
-                                      <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>
+                                      <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={markdownPreviewComponents}>
                                         {rewriteImageUrlsForRender(resolvedPreamble)}
                                       </Streamdown>
                                     </div>
@@ -1605,7 +1688,7 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
                                 </div>
                               ) : (
                                 <div className="prose prose-sm dark:prose-invert max-w-none prose-headings:text-uipath-ink prose-p:leading-7 prose-li:my-1 prose-ul:my-3 streamdown-live">
-                                  <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={{ img: JobImage as any, pre: MermaidPre as any, code: MermaidCode as any }}>
+                                  <Streamdown parseIncompleteMarkdown urlTransform={previewUrlTransform} components={markdownPreviewComponents}>
                                     {rewriteImageUrlsForRender(resolvedBody)}
                                   </Streamdown>
                                 </div>
@@ -1625,6 +1708,15 @@ export function DocumentEditor({ stage, readOnly = false, documentTitle }: Props
 
       </div>
     </div>
+    <DocxPreviewModal
+      open={wordPreviewOpen}
+      title={displayDocumentTitle}
+      blob={wordPreviewBlob}
+      loading={wordPreviewLoading}
+      error={wordPreviewError}
+      onClose={() => setWordPreviewOpen(false)}
+    />
+    </>
   );
 }
 

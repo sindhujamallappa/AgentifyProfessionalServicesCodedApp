@@ -30,6 +30,15 @@ function fixTableSeparators(md: string): string {
   return lines.join("\n");
 }
 
+function highlightSmePlaceholders(md: string): string {
+  return md.replace(
+    /To\s+be\s+completed\s+by\s+SME/gi,
+    (match) => `[${match}](#sme-placeholder-review)`,
+  );
+}
+
 export function prepareMarkdownForPreview(md: string): string {
-  return escapeDoubleDollarDelimiters(fixTableSeparators(normalizeLegacyCurrencyLabel(md)));
+  return highlightSmePlaceholders(
+    escapeDoubleDollarDelimiters(fixTableSeparators(normalizeLegacyCurrencyLabel(md))),
+  );
 }

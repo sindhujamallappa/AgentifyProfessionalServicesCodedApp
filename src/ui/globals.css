@@ -252,6 +252,16 @@ html.dark .streamdown-live h3 {
   color: rgb(var(--body));
 }
 
+.docx-preview-frame .docx-wrapper {
+  background: transparent !important;
+  padding: 0 !important;
+}
+
+.docx-preview-frame .docx-wrapper > section.docx {
+  margin: 0 auto 24px !important;
+  box-shadow: 0 18px 50px rgba(11, 29, 38, 0.18) !important;
+}
+
 /* MD editor toolbar text */
 html.dark .w-md-editor {
   background-color: rgb(41 57 64);
@@ -362,4 +372,20 @@ html.app-reduce-motion *::after {
 html.dark .placeholder-callout {
   color: #fcd34d; /* amber-300 */
   background-color: rgba(252, 211, 77, 0.12);
+}
+
+.sme-placeholder-callout,
+a[href="#sme-placeholder-review"],
+.prose a[href="#sme-placeholder-review"] {
+  color: #f5222d !important;
+  font-weight: 600;
+  text-decoration: none !important;
+  pointer-events: none;
+  cursor: text;
+}
+
+html.dark .sme-placeholder-callout,
+html.dark a[href="#sme-placeholder-review"],
+html.dark .prose a[href="#sme-placeholder-review"] {
+  color: #ff7875 !important;
 }

@@ -56,7 +56,12 @@ export async function extractSource(
     if (images.length > 0) finalised.images = images;
     return finalised;
   }
-  if (isPdf) return finalize(await extractPdf(blob), 'pdf', max);
+  if (isPdf) {
+    const { text, images } = await extractPdf(blob);
+    const finalised = finalize(text, 'pdf', max);
+    if (images.length > 0) finalised.images = images;
+    return finalised;
+  }
   if (isText) return finalize(await blob.text(), 'text', max);
 
   return {
@@ -299,7 +304,30 @@ function mimeTypeFromName(name: string): string {
 }
 
 
-async function extractPdf(blob: Blob): Promise<string> {
+const MAX_PDF_SNAPSHOT_PAGES = 20;
+const PDF_SNAPSHOT_MAX_WIDTH_PX = 1200;
+const PDF_SNAPSHOT_MAX_SCALE = 1.4;
+const PDF_MIN_CROP_WIDTH_PX = 90;
+const PDF_MIN_CROP_HEIGHT_PX = 70;
+const PDF_CROP_PADDING_PX = 8;
+
+type PdfViewportLike = { width: number; height: number };
+type PdfRenderTaskLike = { promise: Promise<unknown> };
+type PdfOperatorListLike = { fnArray: number[]; argsArray: unknown[][] };
+type PdfPageLike = {
+  getTextContent(): Promise<{ items: unknown[] }>;
+  getOperatorList(): Promise<PdfOperatorListLike>;
+  getViewport(opts: { scale: number }): PdfViewportLike & { transform?: PdfTransform };
+  render(opts: {
+    canvasContext: CanvasRenderingContext2D;
+    viewport: PdfViewportLike;
+  }): PdfRenderTaskLike;
+  cleanup?: () => void;
+};
+
+async function extractPdf(
+  blob: Blob,
+): Promise<{ text: string; images: ExtractedImage[] }> {
   // pdfjs needs a worker. The `?url` suffix tells Vite to bundle the worker
   // file and hand back its runtime URL.
   const pdfjs = await import('pdfjs-dist');
@@ -311,13 +339,416 @@ async function extractPdf(blob: Blob): Promise<string> {
   const doc = await loadingTask.promise;
 
   const parts: string[] = [];
+  const images: ExtractedImage[] = [];
+  const ops = (pdfjs as unknown as { OPS?: Record<string, number> }).OPS ?? {};
+  let imageIndex = 0;
   for (let pageNum = 1; pageNum <= doc.numPages; pageNum++) {
-    const page = await doc.getPage(pageNum);
+    const page = (await doc.getPage(pageNum) as unknown) as PdfPageLike;
     const textContent = await page.getTextContent();
     const pageText = textContent.items
-      .map((item) => ('str' in item ? (item as { str: string }).str : ''))
+      .map((item) =>
+        item !== null &&
+        typeof item === 'object' &&
+        'str' in item &&
+        typeof (item as { str?: unknown }).str === 'string'
+          ? (item as { str: string }).str
+          : '',
+      )
       .join(' ');
-    parts.push(pageText);
+    parts.push(`--- Page ${pageNum} ---\n${pageText}`);
+
+    if (images.length >= MAX_PDF_SNAPSHOT_PAGES) {
+      page.cleanup?.();
+      continue;
+    }
+
+    try {
+      const shouldSnapshot =
+        pageText.trim().length === 0 || (await pdfPageHasRasterImage(page, ops));
+      if (!shouldSnapshot) continue;
+
+      const snapshots = await extractPdfPageImageCrops(
+        page,
+        pageNum,
+        pageText,
+        ops,
+        imageIndex,
+        MAX_PDF_SNAPSHOT_PAGES - images.length,
+      );
+      if (snapshots.length > 0) {
+        images.push(...snapshots);
+        imageIndex += snapshots.length;
+        continue;
+      }
+
+      const snapshot = await renderPdfPageSnapshot(page, pageNum, pageText, imageIndex);
+      if (snapshot) {
+        images.push(snapshot);
+        imageIndex++;
+      }
+    } catch (err) {
+      console.warn(`[pdf] page ${pageNum} snapshot extraction failed:`, err);
+    } finally {
+      page.cleanup?.();
+    }
   }
-  return parts.join('\n\n');
+  return { text: parts.join('\n\n'), images };
+}
+
+async function pdfPageHasRasterImage(
+  page: PdfPageLike,
+  ops: Record<string, number>,
+): Promise<boolean> {
+  const imageOps = new Set(
+    [
+      'paintImageXObject',
+      'paintImageXObjectRepeat',
+      'paintJpegXObject',
+      'paintInlineImageXObject',
+      'paintInlineImageXObjectGroup',
+      'paintImageMaskXObject',
+      'paintImageMaskXObjectGroup',
+      'paintImageMaskXObjectRepeat',
+      'paintSolidColorImageMask',
+    ]
+      .map((name) => ops[name])
+      .filter((value): value is number => typeof value === 'number'),
+  );
+  if (imageOps.size === 0) return false;
+  const opList = await page.getOperatorList();
+  return opList.fnArray.some((fn) => imageOps.has(fn));
+}
+
+type PdfTransform = [number, number, number, number, number, number];
+
+type PdfImageCropBox = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+async function extractPdfPageImageCrops(
+  page: PdfPageLike,
+  pageNum: number,
+  pageText: string,
+  ops: Record<string, number>,
+  startIndex: number,
+  maxImages: number,
+): Promise<ExtractedImage[]> {
+  if (maxImages <= 0) return [];
+  if (typeof document === 'undefined') {
+    console.warn('[pdf] cannot render image crops outside a browser document');
+    return [];
+  }
+
+  const baseViewport = page.getViewport({ scale: 1 });
+  const scale = pdfRenderScale(baseViewport);
+  const viewport = page.getViewport({ scale });
+  const fallbackViewportTransform: PdfTransform = [scale, 0, 0, -scale, 0, viewport.height];
+  const viewportTransform = isPdfTransform(viewport.transform)
+    ? viewport.transform
+    : fallbackViewportTransform;
+  const opList = await page.getOperatorList();
+  const boxes = collectPdfImageBoxes(opList, ops, viewportTransform)
+    .map((box) => clampCropBox(box, viewport.width, viewport.height))
+    .filter(isUsablePdfCropBox);
+
+  if (boxes.length === 0) return [];
+
+  const merged = mergeOverlappingCropBoxes(boxes)
+    .filter(isUsablePdfCropBox)
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+    .slice(0, maxImages);
+  if (merged.length === 0) return [];
+
+  const canvas = await renderPdfPageToCanvas(page, viewport);
+  const out: ExtractedImage[] = [];
+  for (let i = 0; i < merged.length; i++) {
+    const box = expandCropBox(merged[i]!, PDF_CROP_PADDING_PX, canvas.width, canvas.height);
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = Math.max(1, Math.ceil(box.width));
+    cropCanvas.height = Math.max(1, Math.ceil(box.height));
+    const cropCtx = cropCanvas.getContext('2d');
+    if (!cropCtx) continue;
+    cropCtx.drawImage(
+      canvas,
+      box.x,
+      box.y,
+      box.width,
+      box.height,
+      0,
+      0,
+      cropCanvas.width,
+      cropCanvas.height,
+    );
+    const blob = await canvasToBlob(cropCanvas, 'image/jpeg', 0.88);
+    cropCanvas.width = 0;
+    cropCanvas.height = 0;
+    if (!blob) continue;
+
+    const context = pageText.trim().replace(/\s+/g, ' ').slice(0, 220);
+    const caption = context
+      ? `PDF page ${pageNum} image ${i + 1} | Context: ${context}`
+      : `PDF page ${pageNum} image ${i + 1}`;
+    out.push({
+      data: new Uint8Array(await blob.arrayBuffer()),
+      mimeType: 'image/jpeg',
+      caption,
+      index: startIndex + out.length,
+    });
+  }
+  canvas.width = 0;
+  canvas.height = 0;
+  return out;
+}
+
+async function renderPdfPageSnapshot(
+  page: PdfPageLike,
+  pageNum: number,
+  pageText: string,
+  index: number,
+): Promise<ExtractedImage | null> {
+  if (typeof document === 'undefined') {
+    console.warn('[pdf] cannot render page snapshots outside a browser document');
+    return null;
+  }
+
+  const baseViewport = page.getViewport({ scale: 1 });
+  const scale = pdfRenderScale(baseViewport);
+  const viewport = page.getViewport({ scale });
+  const canvas = await renderPdfPageToCanvas(page, viewport);
+
+  const blob = await canvasToBlob(canvas, 'image/jpeg', 0.86);
+  canvas.width = 0;
+  canvas.height = 0;
+  if (!blob) return null;
+
+  const context = pageText.trim().replace(/\s+/g, ' ').slice(0, 280);
+  const caption = context
+    ? `PDF page ${pageNum} | Context: ${context}`
+    : `PDF page ${pageNum} screenshot`;
+  return {
+    data: new Uint8Array(await blob.arrayBuffer()),
+    mimeType: 'image/jpeg',
+    caption,
+    index,
+  };
+}
+
+async function renderPdfPageToCanvas(
+  page: PdfPageLike,
+  viewport: PdfViewportLike,
+): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.ceil(viewport.width));
+  canvas.height = Math.max(1, Math.ceil(viewport.height));
+  const canvasContext = canvas.getContext('2d');
+  if (!canvasContext) throw new Error('Could not create canvas context');
+  canvasContext.fillStyle = '#ffffff';
+  canvasContext.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext, viewport }).promise;
+  return canvas;
+}
+
+function pdfRenderScale(baseViewport: PdfViewportLike): number {
+  return Math.min(
+    PDF_SNAPSHOT_MAX_SCALE,
+    PDF_SNAPSHOT_MAX_WIDTH_PX / Math.max(baseViewport.width, 1),
+  );
+}
+
+function collectPdfImageBoxes(
+  opList: PdfOperatorListLike,
+  ops: Record<string, number>,
+  viewportTransform: PdfTransform,
+): PdfImageCropBox[] {
+  const saveOp = ops.save;
+  const restoreOp = ops.restore;
+  const transformOp = ops.transform;
+  const inlineImageOp = ops.paintInlineImageXObject;
+  const imageXObjectOp = ops.paintImageXObject;
+  const imageRepeatOp = ops.paintImageXObjectRepeat;
+  const inlineGroupOp = ops.paintInlineImageXObjectGroup;
+  const boxes: PdfImageCropBox[] = [];
+  let ctm = viewportTransform;
+  const stack: PdfTransform[] = [];
+
+  for (let i = 0; i < opList.fnArray.length; i++) {
+    const fn = opList.fnArray[i]!;
+    const args = opList.argsArray[i] ?? [];
+    if (fn === saveOp) {
+      stack.push(ctm);
+      continue;
+    }
+    if (fn === restoreOp) {
+      ctm = stack.pop() ?? viewportTransform;
+      continue;
+    }
+    if (fn === transformOp && isPdfTransform(args)) {
+      ctm = multiplyPdfTransform(ctm, args);
+      continue;
+    }
+
+    if (fn === inlineImageOp || fn === imageXObjectOp) {
+      boxes.push(boxFromUnitSquare(ctm));
+      continue;
+    }
+
+    if (fn === imageRepeatOp) {
+      const scaleX = asFiniteNumber(args[1]);
+      const scaleY = asFiniteNumber(args[2]);
+      const positions = Array.isArray(args[3]) ? args[3] : [];
+      if (scaleX === null || scaleY === null) continue;
+      for (let p = 0; p + 1 < positions.length; p += 2) {
+        const x = asFiniteNumber(positions[p]);
+        const y = asFiniteNumber(positions[p + 1]);
+        if (x === null || y === null) continue;
+        boxes.push(boxFromUnitSquare(multiplyPdfTransform(ctm, [scaleX, 0, 0, scaleY, x, y])));
+      }
+      continue;
+    }
+
+    if (fn === inlineGroupOp) {
+      const map = Array.isArray(args[1]) ? args[1] : [];
+      for (const entry of map) {
+        const transform = (entry as { transform?: unknown }).transform;
+        if (isPdfTransform(transform)) {
+          boxes.push(boxFromUnitSquare(multiplyPdfTransform(ctm, transform)));
+        }
+      }
+    }
+  }
+
+  return boxes;
+}
+
+function boxFromUnitSquare(transform: PdfTransform): PdfImageCropBox {
+  const points = [
+    applyPdfTransform([0, 0], transform),
+    applyPdfTransform([1, 0], transform),
+    applyPdfTransform([0, 1], transform),
+    applyPdfTransform([1, 1], transform),
+  ];
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+}
+
+function multiplyPdfTransform(a: PdfTransform, b: PdfTransform): PdfTransform {
+  return [
+    a[0] * b[0] + a[2] * b[1],
+    a[1] * b[0] + a[3] * b[1],
+    a[0] * b[2] + a[2] * b[3],
+    a[1] * b[2] + a[3] * b[3],
+    a[0] * b[4] + a[2] * b[5] + a[4],
+    a[1] * b[4] + a[3] * b[5] + a[5],
+  ];
+}
+
+function applyPdfTransform(
+  point: [number, number],
+  transform: PdfTransform,
+): [number, number] {
+  return [
+    point[0] * transform[0] + point[1] * transform[2] + transform[4],
+    point[0] * transform[1] + point[1] * transform[3] + transform[5],
+  ];
+}
+
+function clampCropBox(
+  box: PdfImageCropBox,
+  maxWidth: number,
+  maxHeight: number,
+): PdfImageCropBox {
+  const x1 = Math.max(0, Math.min(maxWidth, box.x));
+  const y1 = Math.max(0, Math.min(maxHeight, box.y));
+  const x2 = Math.max(0, Math.min(maxWidth, box.x + box.width));
+  const y2 = Math.max(0, Math.min(maxHeight, box.y + box.height));
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    width: Math.abs(x2 - x1),
+    height: Math.abs(y2 - y1),
+  };
+}
+
+function expandCropBox(
+  box: PdfImageCropBox,
+  padding: number,
+  maxWidth: number,
+  maxHeight: number,
+): PdfImageCropBox {
+  return clampCropBox(
+    {
+      x: box.x - padding,
+      y: box.y - padding,
+      width: box.width + padding * 2,
+      height: box.height + padding * 2,
+    },
+    maxWidth,
+    maxHeight,
+  );
+}
+
+function isUsablePdfCropBox(box: PdfImageCropBox): boolean {
+  return box.width >= PDF_MIN_CROP_WIDTH_PX && box.height >= PDF_MIN_CROP_HEIGHT_PX;
+}
+
+function mergeOverlappingCropBoxes(boxes: PdfImageCropBox[]): PdfImageCropBox[] {
+  const out: PdfImageCropBox[] = [];
+  for (const box of boxes) {
+    let merged = false;
+    for (let i = 0; i < out.length; i++) {
+      const existing = out[i]!;
+      if (!cropBoxesOverlapOrTouch(existing, box)) continue;
+      out[i] = unionCropBoxes(existing, box);
+      merged = true;
+      break;
+    }
+    if (!merged) out.push(box);
+  }
+  return out;
+}
+
+function cropBoxesOverlapOrTouch(a: PdfImageCropBox, b: PdfImageCropBox): boolean {
+  const margin = 4;
+  return !(
+    a.x + a.width + margin < b.x ||
+    b.x + b.width + margin < a.x ||
+    a.y + a.height + margin < b.y ||
+    b.y + b.height + margin < a.y
+  );
+}
+
+function unionCropBoxes(a: PdfImageCropBox, b: PdfImageCropBox): PdfImageCropBox {
+  const x1 = Math.min(a.x, b.x);
+  const y1 = Math.min(a.y, b.y);
+  const x2 = Math.max(a.x + a.width, b.x + b.width);
+  const y2 = Math.max(a.y + a.height, b.y + b.height);
+  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+}
+
+function isPdfTransform(value: unknown): value is PdfTransform {
+  return (
+    Array.isArray(value) &&
+    value.length === 6 &&
+    value.every((item) => typeof item === 'number' && Number.isFinite(item))
+  );
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mimeType: string,
+  quality?: number,
+): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob(resolve, mimeType, quality));
 }

@@ -10,6 +10,7 @@ import { resolveImageUrlsInMarkdownAsync, rewriteImageUrlsForRender } from "@/li
 import { prepareMarkdownForPreview } from "@/lib/markdownPreview";
 import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { JobImage } from "./JobImage";
+import { ReviewPlaceholderLink } from "./ReviewPlaceholderLink";
 
 // Single-section CodeMirror editor with a live preview alongside it.
 // 50/50 fixed split — drops the TOC + drag-handle of the whole-doc
@@ -23,6 +24,12 @@ const CodeMirror: any = lazy(loadCodeMirror);
 const loadStreamdown = () =>
   import("streamdown").then((m) => ({ default: m.Streamdown as any }));
 const Streamdown: any = lazy(loadStreamdown);
+const markdownPreviewComponents = {
+  img: JobImage as any,
+  pre: MermaidPre as any,
+  code: MermaidCode as any,
+  a: ReviewPlaceholderLink as any,
+};
 
 export function preloadSectionEditorAssets() {
   void loadCodeMirror();
@@ -178,11 +185,7 @@ export function SectionEditor({ value, onChange, height = 360 }: Props) {
           <Streamdown
             parseIncompleteMarkdown
             urlTransform={previewUrlTransform}
-            components={{
-              img: JobImage as any,
-              pre: MermaidPre as any,
-              code: MermaidCode as any,
-            }}
+            components={markdownPreviewComponents}
           >
             {rewriteImageUrlsForRender(prepareMarkdownForPreview(resolvedPreview))}
           </Streamdown>

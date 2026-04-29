@@ -10,10 +10,17 @@ import { resolveImageUrlsInMarkdownAsync, rewriteImageUrlsForRender } from "@/li
 import { prepareMarkdownForPreview } from "@/lib/markdownPreview";
 import { MermaidCode, MermaidPre } from "./MermaidCode";
 import { JobImage } from "./JobImage";
+import { ReviewPlaceholderLink } from "./ReviewPlaceholderLink";
 
 const CodeMirror: any = lazy(() => import("@uiw/react-codemirror"));
 
 const Streamdown: any = lazy(() => import("streamdown").then((m) => ({ default: m.Streamdown as any })));
+const markdownPreviewComponents = {
+  img: JobImage as any,
+  pre: MermaidPre as any,
+  code: MermaidCode as any,
+  a: ReviewPlaceholderLink as any,
+};
 
 type Props = {
   value: string;
@@ -232,11 +239,7 @@ export function MarkdownUnifiedEditor({
           <Streamdown
             parseIncompleteMarkdown
             urlTransform={previewUrlTransform}
-            components={{
-              img: JobImage as any,
-              pre: MermaidPre as any,
-              code: MermaidCode as any,
-            }}
+            components={markdownPreviewComponents}
           >
             {rewriteImageUrlsForRender(prepareMarkdownForPreview(resolvedPreview))}
           </Streamdown>

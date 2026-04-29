@@ -6,13 +6,14 @@
  */
 import JSZip from 'jszip';
 import { buildStageDocx } from './docx';
+import { safeFileLabel } from './stageDocxInput';
 import { buildTestCasesXlsx } from './xlsx';
 import { getJob, getStage } from '../uipath/dataAdapter';
 import { ADD_SECTIONS } from '../prompts/add';
 import { ASDD_SECTIONS } from '../prompts/asdd';
 
 export async function buildCodeGenBundle(
-  projectLabel: string,
+  projectName: string,
   jobId: string,
 ): Promise<Blob> {
   const zip = new JSZip();
@@ -43,7 +44,7 @@ export async function buildCodeGenBundle(
     if (add.output?.content_json) {
       const docx = await buildStageDocx({
         documentTitle: 'Agent Design Document (ADD)',
-        processName: projectLabel,
+        processName: projectName,
         templateKind: 'add',
         sections: Object.entries(add.output.content_json)
           .filter(([, v]) => typeof v === 'string' && (v as string).trim().length > 0)
@@ -62,7 +63,7 @@ export async function buildCodeGenBundle(
     if (asdd.output?.content_json) {
       const docx = await buildStageDocx({
         documentTitle: 'Agentic Solution Design Document (ASDD)',
-        processName: projectLabel,
+        processName: projectName,
         templateKind: 'asdd',
         sections: Object.entries(asdd.output.content_json)
           .filter(([, v]) => typeof v === 'string' && (v as string).trim().length > 0)
@@ -83,7 +84,7 @@ export async function buildCodeGenBundle(
       | undefined;
     if (payload?.test_cases) {
       const xlsx = await buildTestCasesXlsx({
-        processName: projectLabel,
+        processName: projectName,
         testCases: payload.test_cases as never,
         uatPlan: (payload.uat_plan ?? {}) as never,
       });
@@ -104,14 +105,14 @@ export async function buildCodeGenBundle(
 }
 
 export async function downloadCodeGenBundle(
-  projectLabel: string,
+  projectName: string,
   jobId: string,
 ): Promise<void> {
-  const blob = await buildCodeGenBundle(projectLabel, jobId);
+  const blob = await buildCodeGenBundle(projectName, jobId);
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${projectLabel}-bundle.zip`;
+  a.download = `${safeFileLabel(projectName)}-bundle.zip`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

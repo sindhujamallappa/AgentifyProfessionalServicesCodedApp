@@ -1588,6 +1588,12 @@ type InlineRunsOpts = {
    * SME" filler shows up bright orange against an otherwise muted table.
    */
   colorizePlaceholders?: boolean;
+  /**
+   * Start embedded images on a fresh line when text has already been emitted
+   * in the same paragraph. Used by keystroke tables so screenshots do not sit
+   * directly after the step description.
+   */
+  imageBreakBefore?: boolean;
 };
 
 /** Inline run builder — splits on `![alt](image://…)`, then on placeholder
@@ -1604,11 +1610,20 @@ function inlineRunsXml(
     const parts: string[] = [];
     const imgRe = /!\[([^\]]*)\]\((image:\/\/[^/\s)"']+\/[^\s)"']+)\)/g;
     let last = 0;
+    let emittedContent = false;
     let m: RegExpExecArray | null;
     while ((m = imgRe.exec(text)) !== null) {
-      if (m.index > last) parts.push(textRunsXml(text.slice(last, m.index), colorize));
+      if (m.index > last) {
+        const beforeImage = text.slice(last, m.index);
+        parts.push(textRunsXml(beforeImage, colorize));
+        if (beforeImage.trim().length > 0) emittedContent = true;
+      }
       const resolved = ctx.resolved.get(m[2]!);
-      if (resolved) parts.push(makeDrawingRunXml(resolved, m[1] ?? '', ctx.maxWidthEmu));
+      if (resolved) {
+        if (opts.imageBreakBefore && emittedContent) parts.push('<w:r><w:br/></w:r>');
+        parts.push(makeDrawingRunXml(resolved, m[1] ?? '', ctx.maxWidthEmu));
+        emittedContent = true;
+      }
       last = m.index + m[0].length;
     }
     if (last < text.length) parts.push(textRunsXml(text.slice(last), colorize));
@@ -1822,6 +1837,7 @@ function isManualNumberOnlyCell(value: string): boolean {
 type TableRenderOptions = {
   preserveOriginalImages?: boolean;
   centerImageCells?: boolean;
+  imageBreakBefore?: boolean;
 };
 
 function tableCellImageCtx(
@@ -1919,7 +1935,10 @@ function renderTableWithTemplate(
       // completed by SME" / "TBD" tokens show up bright orange against
       // an otherwise muted table. Gap: stays red because it's an
       // actionable callout.
-      const inner = inlineRunsXml(cellText, cellCtx, { colorizePlaceholders: false });
+      const inner = inlineRunsXml(cellText, cellCtx, {
+        colorizePlaceholders: false,
+        imageBreakBefore: opts.imageBreakBefore,
+      });
       const sizedInner = applyRunFontSize(inner, TABLE_BODY_FONT_HP);
       parts.push(`<w:tc>${shell.tcPr}<w:p>${pPr}${sizedInner}</w:p></w:tc>`);
     }
@@ -1969,7 +1988,7 @@ function renderTableXml(
   const colCount = Math.max(...dataRows.map((r) => r.length));
   const isKeystrokeTable = isKeystrokeStepsTable(headerRow);
   const tableOpts: TableRenderOptions = isKeystrokeTable
-    ? { preserveOriginalImages: true, centerImageCells: true }
+    ? { preserveOriginalImages: true, centerImageCells: true, imageBreakBefore: true }
     : {};
 
   // Template-aware path: when we captured the section's existing template
@@ -2019,7 +2038,12 @@ function renderTableXml(
         // does not blow out regular tables. Keystroke screenshots preserve
         // their source dimensions per the template export requirement.
         const pPr = cellParagraphPr(cellText, '', tableOpts);
-        const sized = applyRunFontSize(inlineRunsXml(cellText, fallbackCellCtx), TABLE_BODY_FONT_HP);
+        const sized = applyRunFontSize(
+          inlineRunsXml(cellText, fallbackCellCtx, {
+            imageBreakBefore: tableOpts.imageBreakBefore,
+          }),
+          TABLE_BODY_FONT_HP,
+        );
         xml += `<w:p>${pPr}${sized}</w:p>`;
       }
       xml += '</w:tc>';

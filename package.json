@@ -33,6 +33,7 @@
     "@uiw/react-md-editor": "^4.1.0",
     "autoprefixer": "^10.4.19",
     "docx": "^9.0.0",
+    "docx-preview": "^0.3.7",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.1",
     "mammoth": "^1.8.0",
