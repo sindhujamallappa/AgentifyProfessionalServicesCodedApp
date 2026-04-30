@@ -55,6 +55,10 @@ const NORMALIZED_PATH = '/agenthub_/llm/api/chat/completions';
 const OPUS_NO_TEMPERATURE_RE = /opus-4-[789]/i;
 const REQUESTING_PRODUCT = 'agentify-coded-app';
 const REQUESTING_FEATURE = 'stage-generation';
+// Per UiPath product team: gateway accepts up to 300s. At Opus 4.7's
+// observed ~100 tok/sec generation rate this admits chunks up to ~27k
+// output tokens; we cap MAX_PER_CALL_OUTPUT_TOKENS lower for margin.
+const GATEWAY_TIMEOUT_SECONDS = 300;
 
 async function buildHeaders(model: string, folderId?: number): Promise<Record<string, string>> {
   const token = await getAuthToken();
@@ -63,6 +67,7 @@ async function buildHeaders(model: string, folderId?: number): Promise<Record<st
     'Content-Type': 'application/json',
     Accept: 'application/json',
     'X-UIPATH-STREAMING-ENABLED': 'false',
+    'X-UIPATH-LLMGateway-TimeoutSeconds': String(GATEWAY_TIMEOUT_SECONDS),
     'X-UiPath-LlmGateway-RequestingProduct': REQUESTING_PRODUCT,
     'X-UiPath-LlmGateway-RequestingFeature': REQUESTING_FEATURE,
     'X-UiPath-LlmGateway-NormalizedApi-ModelName': model,

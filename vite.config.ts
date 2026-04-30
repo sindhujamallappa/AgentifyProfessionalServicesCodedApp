@@ -2,8 +2,22 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function readGitShortSha(): string {
+  try {
+    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
+      .toString()
+      .trim();
+  } catch {
+    return 'unknown';
+  }
+}
+
+const BUILD_ID = readGitShortSha();
+const BUILD_TIME = new Date().toISOString();
 
 function manualVendorChunk(id: string): string | undefined {
   const normalized = id.split(path.sep).join('/');
@@ -80,6 +94,10 @@ export default defineConfig(({ mode }) => {
   return {
     base: './',
     plugins: [react()],
+    define: {
+      __BUILD_ID__: JSON.stringify(BUILD_ID),
+      __BUILD_TIME__: JSON.stringify(BUILD_TIME),
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src/ui'),

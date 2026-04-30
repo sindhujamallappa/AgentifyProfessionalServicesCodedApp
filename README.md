@@ -19,13 +19,17 @@ Upload source -> ADD -> ASDD -> Test Cases -> Code Generation
 Stage behavior:
 
 - `ADD`: reads the uploaded BRD/SOP/transcript, loads the active ADD template,
-  sends template dynamic blocks to LLM Gateway in chunks, stores generated JSON
-  and Markdown, and waits for user approval.
-- `ASDD`: requires approved ADD, loads the active ASDD template, injects UiPath
-  skill catalog and solution-pattern rules, chunks dynamic blocks, and waits for
+  classifies the source into one of five automation archetypes (Core RPA,
+  RPA + Agent, RPA + IXP, RPA + IXP + Agentic, Full Agentic), token-plans the
+  call(s), runs single- or multi-chunk generation in parallel, sanitises any
+  generated tables, stores generated JSON and Markdown, and waits for user
   approval.
+- `ASDD`: requires approved ADD, loads the active ASDD template, injects UiPath
+  skill catalog and solution-pattern rules, runs the same archetype-aware
+  token-planned generation as ADD, sanitises tables, and waits for approval.
 - `Test Cases`: requires approved ADD and ASDD plus an active Test Cases Excel
-  template. It generates structured test case JSON and exports to `.xlsx`.
+  template. It generates structured test case JSON in a single capped call,
+  sanitises the rendered markdown tables, and exports to `.xlsx`.
 - `Code Generation`: no LLM call. It writes a concise Studio handoff prompt and
   packages ADD.docx, ASDD.docx, TestCases.xlsx, briefing.md, and project.json.
 
@@ -183,11 +187,69 @@ Request shape:
 - auth: bearer token from the UiPath SDK
 - folder header: `X-UIPATH-OrganizationUnitId`
 - model header: `X-UiPath-LlmGateway-NormalizedApi-ModelName`
+- timeout header: `X-UIPATH-LLMGateway-TimeoutSeconds: 300` (gateway max)
 - default model: `anthropic.claude-opus-4-7`
+- per-call output cap: `MAX_PER_CALL_OUTPUT_TOKENS = 24,000`
+  (`src/uipath/tokenBudget.ts`) sent as `max_tokens`. Empirically Opus 4.7
+  generates ~100 tok/sec, so 24k caps wall clock around 240s — leaves ~60s
+  margin under the 300s gateway window.
 
-ADD and ASDD run independent chunk calls in parallel. Each chunk writes an
-`LLMRun` row as soon as the response returns. Test Cases uses one LLM call.
-Code Generation does not call the LLM.
+### Call planning (token-aware chunking)
+
+ADD and ASDD route every generation through `planAddCalls` in
+`src/uipath/tokenBudget.ts`:
+
+- Estimates each block's output tokens (prose `block.maxChars / 4`, table
+  `rows × cols × 30`, diagram 500, plus 150 overhead).
+- If total output ≤ 24k tokens **and** total per-call ≤ 124k tokens
+  (`MODEL_CONTEXT_TOKENS - SAFETY_BUFFER_TOKENS`), runs a **single LLM call**.
+- Otherwise bin-packs blocks into the **minimum** number of chunks where each
+  chunk's output budget fits 24k, balanced (`packBalanced`) so wall clock
+  (= `max(chunk latencies)` since chunks run in `Promise.all`) is minimised.
+- Keystroke block stays whole — it's the only block allowed to bind images.
+
+Console logs the plan as
+`[add] plan: kind=… sourceTokens=… blocks=… chunks=…` and per-chunk
+estimates as
+`[add] chunk i/N (… (k blocks)): systemLen=… userLen=… estTokens=…`.
+
+### Automation archetype classification
+
+ADD and ASDD frame the document around one of five archetypes:
+`core_rpa`, `rpa_plus_agent`, `rpa_plus_ixp`, `rpa_plus_ixp_agentic`,
+`full_agentic`. Out-of-scope sections render as
+`Not applicable for {label} solutions.` rather than the generic SME
+placeholder.
+
+- **Single-call path** classifies inline — the LLM emits `automation_scope`
+  as the first JSON key and self-frames every block.
+- **Multi-chunk path** runs a small pre-flight classifier
+  (`classifyAutomationScope` in `src/prompts/automationScope.ts`,
+  `temperature: 0`, `maxTokens: 200`) so every chunk uses the same archetype
+  and the document stays internally consistent.
+
+Both paths log the result and write an `LLMRun` row with
+`promptVersion = '<base>-classifier'` (multi-chunk) or `<base>-single`
+(single-call).
+
+### Telemetry
+
+Each chunk and the classifier each emit one `LLMRun` row as soon as the
+response returns. Per-stage `StageRunStats` reads the rolled-up counts
+(tokens, generation time, calls, wrapped wall clock) for the hero pills.
+Test Cases is one LLM call. Code Gen is zero.
+
+### Markdown table sanitization
+
+Every dynamic_table output runs through
+`sanitizeMarkdownTableStructure` (`src/templates/dynamicTableGuard.ts`)
+before the rule-gated `guardDynamicTableMarkdown`. The sanitiser fixes
+malformed separator rows, trailing empty columns, and cell-count
+mismatches by detecting the canonical column count via majority vote and
+rewriting every row. The system prompt also includes a
+`## Markdown table rules` block per chunk telling the LLM the contract
+upfront. Both layers run for ADD, ASDD, and the rendered Test Cases
+markdown.
 
 ### Local vs Deployed LLM Route
 
@@ -344,18 +406,22 @@ to the `Keyul` folder in staging.
 ```text
 src/
   config.ts                 Runtime env loader
-  main.tsx                  React entrypoint
+  main.tsx                  React entrypoint, prints `[boot] build=<sha>` line
   devOriginRewrite.ts       Dev-only fetch rewrite for Vite proxy
   auth/                     Admin-role and current-user helpers
   stages/                   ADD, ASDD, Test Cases, Code Gen runners
-  prompts/                  Prompt builders, ADD/ASDD/Test Case prompts, skill catalog
-  templates/                TemplateDefinition model and DOCX parsing helpers
+  prompts/                  Prompt builders, ADD/ASDD/Test Case prompts,
+                            archetype classifier (`automationScope.ts`),
+                            UiPath skill catalog
+  templates/                TemplateDefinition model, DOCX parsing helpers,
+                            structural + rule-gated table guards
   uipath/
     client.ts               SDK construction: PAT, OAuth, managed meta tags
     entities.ts             Data Service repository layer
     buckets.ts              Storage bucket helpers and path builders
     dataAdapter.ts          UI-facing job/stage/template API
-    llmGateway.ts           LLM Gateway fetch wrapper
+    llmGateway.ts           LLM Gateway fetch wrapper (300s timeout header)
+    tokenBudget.ts          Per-call token estimator + bin-packing planner
     jsonParsing.ts          LLM JSON repair/extraction
   export/
     sourceExtract.ts        DOCX/PDF/text extraction and image extraction
@@ -386,6 +452,14 @@ public/                     Static assets
   archive, delete, and definition update.
 - Code Gen intentionally stores only handoff instructions and prompt. ADD,
   ASDD, and Test Cases content stays in the exported documents and bundle.
+- The deployed bundle stamps `[boot] build=<git short SHA> time=<ISO>` to the
+  console on page load via `vite.config.ts` `define`. Use it to confirm the
+  app you opened is the bundle you just built.
+- Cloudflare may return `524` if a single LLM response exceeds the gateway
+  window. The planner caps each call at 24k output tokens and the gateway
+  carries `X-UIPATH-LLMGateway-TimeoutSeconds: 300`. If 524s reappear, lower
+  `MAX_PER_CALL_OUTPUT_TOKENS` in `src/uipath/tokenBudget.ts` rather than
+  retrying — `chatComplete` does not retry on 524.
 
 ## License
 

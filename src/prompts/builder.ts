@@ -16,6 +16,12 @@ import type {
   TemplateDefinition,
   TemplateReferenceContent,
 } from '../templates/types';
+import {
+  AUTOMATION_SCOPE_KEY,
+  buildAutomationScopeBlock,
+  buildInlineAutomationScopeBlock,
+  type AutomationScope,
+} from './automationScope';
 
 export interface ImageRef {
   url: string;
@@ -46,6 +52,13 @@ interface BuildSystemPromptOpts {
   blockSubset?: { outputKeys: string[] };
   /** Human-friendly chunk label e.g. "first half (sections 1-13)". */
   chunkLabel?: string;
+  /** Multi-chunk path: archetype already classified by a pre-flight call.
+   *  Mutually exclusive with `inlineAutomationScope`. */
+  automationScope?: AutomationScope;
+  /** Single-call path: instruct the LLM to classify inline and emit
+   *  `automation_scope` as the first JSON key. Mutually exclusive with
+   *  `automationScope`. */
+  inlineAutomationScope?: boolean;
 }
 
 const DEFAULT_PERSONA =
@@ -78,6 +91,12 @@ export function buildSystemPromptFromDefinition(
   definition: TemplateDefinition,
   opts: BuildSystemPromptOpts = {},
 ): string {
+  if (opts.automationScope && opts.inlineAutomationScope) {
+    throw new Error(
+      'buildSystemPromptFromDefinition: pass either automationScope (multi-chunk) or inlineAutomationScope (single-call), not both',
+    );
+  }
+
   const all = enumerateDynamicBlocks(definition);
   const subsetKeys = opts.blockSubset?.outputKeys
     ? new Set(opts.blockSubset.outputKeys)
@@ -93,10 +112,26 @@ export function buildSystemPromptFromDefinition(
 
   const persona = (definition.persona ?? DEFAULT_PERSONA).trim();
   const projectNameBlock = buildProjectNameBlock(opts.projectName);
+  const scopeBlock = opts.automationScope
+    ? buildAutomationScopeBlock(opts.automationScope)
+    : opts.inlineAutomationScope
+      ? buildInlineAutomationScopeBlock()
+      : '';
   const chunkBlock = buildChunkBlock(opts.chunkLabel, blocks.length, all.length);
   const globalRules = (definition.globalRules ?? '').trim();
   const perBlockRules = buildPerBlockRulesBlock(blocks);
-  const schemaBlock = buildSchemaBlock(blocks);
+  const schemaBlock = buildSchemaBlock(blocks, {
+    prependKey: opts.inlineAutomationScope ? AUTOMATION_SCOPE_KEY : undefined,
+  });
+  const tableBlocks = blocks.filter((h) => h.block.kind === 'dynamic_table');
+  const tableRulesBlock =
+    tableBlocks.length > 0
+      ? buildMarkdownTableBlock(
+          tableBlocks.map((h) =>
+            h.block.kind === 'dynamic_table' ? h.block.columns.length : 3,
+          ),
+        )
+      : '';
   const mermaidBlock = blocks.some((h) => h.block.kind === 'dynamic_diagram')
     ? buildMermaidBlock()
     : '';
@@ -105,16 +140,29 @@ export function buildSystemPromptFromDefinition(
   return [
     persona,
     projectNameBlock,
+    scopeBlock,
     chunkBlock,
     '## Task',
-    'Produce the document as a single JSON object whose keys match the schema below exactly. ' +
-      'Each value is markdown content for that block. Do NOT wrap the JSON in code fences. ' +
-      "If the source does not cover a block, set the value to 'To be completed by SME.'. " +
-      'The template already contains static blocks; generate ONLY the requested dynamic blocks. ' +
+    [
+      'Produce the document as a single JSON object whose keys match the schema below exactly.',
+      'Each value is markdown content for that block. Do NOT wrap the JSON in code fences.',
+      "If the source does not cover a block, set the value to 'To be completed by SME.' —",
+      "UNLESS the block is out of scope per the Automation Scope rules above, in which case",
+      "use the 'Not applicable for {label} solutions.' sentence specified there instead.",
+      'The template already contains static blocks; generate ONLY the requested dynamic blocks.',
       'Do not repeat, rewrite, or summarize static template content.',
+      '',
+      'JSON formatting (the response must parse with strict JSON.parse):',
+      '  - Escape every newline inside a string value as \\n.',
+      '  - Escape every double quote inside a string value as \\".',
+      '  - Escape every backslash as \\\\.',
+      '  - Do not emit raw tab or other control characters; use \\t or spaces.',
+      '  - The whole response is a single JSON object — no leading or trailing prose, no markdown around it.',
+    ].join('\n'),
     globalRules,
     perBlockRules,
     schemaBlock,
+    tableRulesBlock,
     mermaidBlock,
     imageBlock,
   ]
@@ -124,14 +172,16 @@ export function buildSystemPromptFromDefinition(
 
 interface BuildUserPromptOpts {
   sourceExcerpt: string;
-  /** Truncate source to this length (default 12,000 chars). */
+  /** Optional truncation cap. When omitted, the source is not truncated —
+   *  callers are expected to size the source against the model's token
+   *  budget upstream (see src/uipath/tokenBudget.ts). */
   maxSourceChars?: number;
 }
 
 export function buildUserPromptFromSource(opts: BuildUserPromptOpts): string {
-  const max = opts.maxSourceChars ?? 12_000;
+  const max = opts.maxSourceChars;
   const source =
-    opts.sourceExcerpt.length <= max
+    max == null || opts.sourceExcerpt.length <= max
       ? opts.sourceExcerpt
       : opts.sourceExcerpt.slice(0, max) +
         '\n\n[…source truncated to fit model context…]';
@@ -290,15 +340,45 @@ function truncateForPrompt(value: string, maxChars: number): string {
   return `${value.slice(0, maxChars)}...`;
 }
 
-function buildSchemaBlock(blocks: DynamicBlockHandle[]): string {
+function buildSchemaBlock(
+  blocks: DynamicBlockHandle[],
+  opts: { prependKey?: string } = {},
+): string {
   const lines: string[] = [
     '## Output schema',
     'Return ONLY a JSON object with these keys (in this order, and ONLY these keys):',
   ];
+  if (opts.prependKey === AUTOMATION_SCOPE_KEY) {
+    lines.push(
+      `  - "${AUTOMATION_SCOPE_KEY}"  // one of: core_rpa | rpa_plus_agent | rpa_plus_ixp | rpa_plus_ixp_agentic | full_agentic`,
+    );
+  }
   for (const { block, section } of blocks) {
     lines.push(`  - "${block.outputKey}"  // ${section.heading.text}`);
   }
   return lines.join('\n');
+}
+
+function buildMarkdownTableBlock(columnCounts: number[]): string {
+  // Show the precise separator-row shape for the most common column count
+  // in this chunk so the LLM has a concrete template to copy.
+  const sample = columnCounts[0] ?? 3;
+  const headerExample = `| ${Array.from({ length: sample }, (_, i) => `Col${i + 1}`).join(' | ')} |`;
+  const sepExample = `| ${Array.from({ length: sample }, () => '---').join(' | ')} |`;
+  return [
+    '## Markdown table rules',
+    'Every dynamic_table block must produce strictly-conforming GitHub-flavoured markdown:',
+    '  1. Each row begins AND ends with `|`. Example: `| cell | cell | cell |`',
+    '  2. Header row, separator row, and EVERY data row have exactly the same number of cells.',
+    '  3. The separator row uses exactly `---` per cell, no more, no less, no spaces inside the dashes. Bad: `| --- - |`. Good: `| --- |`.',
+    `     Example for ${sample} columns:`,
+    `       ${headerExample}`,
+    `       ${sepExample}`,
+    '  4. NEVER add a trailing empty column. The final `|` ends the row — do not append `| |` after it.',
+    '  5. Inside a cell, escape any literal `|` as `\\|` and replace newlines with `<br>`.',
+    '  6. Empty cells are allowed (just whitespace between two pipes), but the row\'s cell count must still match the header.',
+    '  7. Do not wrap the table in code fences. Do not put HTML around it.',
+  ].join('\n');
 }
 
 function buildMermaidBlock(): string {

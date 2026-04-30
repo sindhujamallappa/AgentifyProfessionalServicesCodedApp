@@ -4,6 +4,11 @@ import { App } from './ui/App';
 import { installDevOriginRewrite } from './devOriginRewrite';
 import { installExportClickInterceptor } from './ui/exportClickInterceptor';
 
+// Stamp injected by vite.config.ts. Tells you instantly whether the
+// deployed bundle is the one you just built — pre-empts the "is this
+// running my latest changes?" debugging tax.
+console.log(`[boot] build=${__BUILD_ID__} time=${__BUILD_TIME__}`);
+
 installDevOriginRewrite();
 installExportClickInterceptor();
 

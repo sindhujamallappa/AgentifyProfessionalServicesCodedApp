@@ -7,9 +7,11 @@ import {
 import { ADD_SECTIONS } from '../prompts/add';
 import { ASDD_SECTIONS } from '../prompts/asdd';
 import { chatComplete } from '../uipath/llmGateway';
+import { MAX_PER_CALL_OUTPUT_TOKENS } from '../uipath/tokenBudget';
 import { stageContentJsonPath, stageContentMdPath, uploadText } from '../uipath/buckets';
 import { loadActiveTemplate } from '../uipath/dataAdapter';
 import { getEntityRepo } from '../uipath/entities';
+import { sanitizeMarkdownTableStructure } from '../templates/dynamicTableGuard';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
 export const testCasesStageDefinition: StageDefinition = {
@@ -58,6 +60,9 @@ export const testCasesStageDefinition: StageDefinition = {
           { role: 'user', content: userPrompt },
         ],
         temperature: 0.3,
+        // Cap the model's generation budget so a runaway TC dump can't
+        // exceed the gateway's 300s window. Same constant as ADD/ASDD.
+        maxTokens: MAX_PER_CALL_OUTPUT_TOKENS,
         folderId: ctx.folderId,
         ...(ctx.model ? { model: ctx.model } : {}),
       },
@@ -76,7 +81,11 @@ export const testCasesStageDefinition: StageDefinition = {
 
     const parsed = safeParseTestCasesJson(completion.text);
     const contentJsonStr = JSON.stringify(parsed);
-    const contentMd = renderTestCasesMarkdown(parsed);
+    // Run the structural sanitizer over the assembled markdown so any
+    // malformed tables (LLM-emitted `additional_details` / `expected_result`
+    // values that smuggled in busted tables, plus the header tables we
+    // build by hand) end up valid GFM before reaching the editor.
+    const contentMd = sanitizeMarkdownTableStructure(renderTestCasesMarkdown(parsed));
 
     const mdPath = stageContentMdPath(input.projectId, 'test_cases');
     const jsonPath = stageContentJsonPath(input.projectId, 'test_cases');

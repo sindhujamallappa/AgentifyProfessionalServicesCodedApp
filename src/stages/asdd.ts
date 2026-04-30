@@ -4,9 +4,22 @@ import {
   type DynamicBlockHandle,
 } from '../prompts/builder';
 import {
+  AUTOMATION_SCOPE_KEY,
+  classifyAutomationScope,
+  type AutomationScope,
+} from '../prompts/automationScope';
+import {
   buildUiPathSkillCatalogPrompt,
   loadUiPathSkillCatalog,
 } from '../prompts/uipathSkillCatalog';
+import {
+  estimateBlockOutputTokens,
+  estimateTokens,
+  MAX_PER_CALL_OUTPUT_TOKENS,
+  MAX_PER_CALL_TOKENS,
+  planAddCalls,
+  type PlannerBlockHandle,
+} from '../uipath/tokenBudget';
 import { chatComplete } from '../uipath/llmGateway';
 import type { LlmCompletionResult } from '../uipath/llmGateway';
 import { stageContentJsonPath, stageContentMdPath, uploadText } from '../uipath/buckets';
@@ -15,11 +28,19 @@ import { loadActiveTemplate } from '../uipath/dataAdapter';
 import { safeParseJson } from '../uipath/jsonParsing';
 import { isDeletedSectionValue } from '../shared/sectionDeletion';
 import { sanitizeMermaidMarkdown } from '../shared/mermaid';
-import { guardDynamicTableMarkdown } from '../templates/dynamicTableGuard';
+import {
+  guardDynamicTableMarkdown,
+  sanitizeMarkdownTableStructure,
+} from '../templates/dynamicTableGuard';
 import type { TemplateDefinition } from '../templates/types';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
-const MAX_ADD_CONTEXT_CHARS = 60_000;
+// Token-overhead estimate for the ASDD system prompt (persona, ASDD
+// technical rules, skill catalog, scope block, task wrapper, table /
+// mermaid rules). Conservative — over-estimating just nudges the planner
+// toward chunking slightly earlier. ASDD's prompt runs heavier than ADD
+// because of the skill catalog, so pad an extra 1.5k vs ADD's 3k.
+const SYSTEM_OVERHEAD_TOKENS = 4_500;
 
 const ASDD_TECHNICAL_RULES = `
 ASDD TECHNICAL DESIGN RULES:
@@ -96,18 +117,89 @@ export const asddStageDefinition: StageDefinition = {
 
     const project = await repo.projects.byId(input.projectId);
     const addLabelByKey = await loadAddLabels();
+    // No fixed truncation — the planner sizes calls against the model's
+    // per-call token budget upstream. ASDD's source IS the approved ADD
+    // (not the raw BRD), so it's already deterministically bounded.
     const userPrompt = buildApprovedAddUserPrompt(addOutput.contentJson, addLabelByKey);
-    const chunks = chunkOutputKeys(allKeys);
 
+    // ── Plan the call(s) ─────────────────────────────────────────────
+    const sourceTokens = estimateTokens(userPrompt);
+    const plannerBlocks: PlannerBlockHandle[] = dynamicBlocks.map((h) => ({
+      outputKey: h.block.outputKey,
+      estOutputTokens: estimateBlockOutputTokens(h.block),
+      isKeystroke: false, // ASDD has no screenshot binding
+    }));
+    const plan = planAddCalls({
+      sourceTokens,
+      systemOverheadTokens: SYSTEM_OVERHEAD_TOKENS,
+      blocks: plannerBlocks,
+      perCallBudget: MAX_PER_CALL_TOKENS,
+    });
+    const chunks = plan.kind === 'single' ? [plan.chunk] : plan.chunks;
+    console.log(
+      `[asdd] plan: kind=${plan.kind}  sourceTokens=${sourceTokens}  blocks=${allKeys.length}  chunks=${chunks.length}`,
+    );
+
+    // ── Pre-flight archetype classifier (multi-chunk path only) ──────
+    let automationScope: AutomationScope | undefined;
+    if (plan.kind === 'multi') {
+      try {
+        const cls = await classifyAutomationScope({
+          sourceExcerpt: userPrompt,
+          folderId: ctx.folderId,
+          ...(ctx.model ? { model: ctx.model } : {}),
+        });
+        await repo.llmRuns.insert({
+          stageId: input.stageId,
+          model: cls.model,
+          promptVersion: `${promptVersion}-classifier`,
+          inputTokens: cls.inputTokens,
+          outputTokens: cls.outputTokens,
+          latencyMs: cls.latencyMs,
+          status: cls.scope ? 'success' : 'error',
+        });
+        if (cls.scope) {
+          automationScope = cls.scope;
+          console.log(`[asdd] automation scope classified: ${cls.scope}`);
+        } else {
+          console.warn(
+            `[asdd] classifier returned unrecognized value (${cls.reason ?? 'unknown'}); proceeding without archetype framing`,
+          );
+        }
+      } catch (err) {
+        console.warn(
+          '[asdd] classifier failed; proceeding without archetype framing:',
+          err,
+        );
+        try {
+          await repo.llmRuns.insert({
+            stageId: input.stageId,
+            model: ctx.model ?? 'unknown',
+            promptVersion: `${promptVersion}-classifier`,
+            inputTokens: 0,
+            outputTokens: 0,
+            latencyMs: 0,
+            status: 'error',
+          });
+        } catch {
+          // telemetry must never block the stage
+        }
+      }
+    }
+
+    const isSingleCall = plan.kind === 'single';
     const completions: LlmCompletionResult[] = await Promise.all(
       chunks.map(async (chunk, i) => {
         const systemPrompt = buildSystemPromptFromDefinition(definition, {
           ...(project?.name ? { projectName: project.name } : {}),
-          blockSubset: { outputKeys: chunk.outputKeys },
-          chunkLabel: chunk.label,
+          ...(isSingleCall ? { inlineAutomationScope: true } : {}),
+          ...(automationScope ? { automationScope } : {}),
+          ...(isSingleCall
+            ? {}
+            : { blockSubset: { outputKeys: chunk.outputKeys }, chunkLabel: chunk.label }),
         });
         console.log(
-          `[asdd] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}`,
+          `[asdd] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}  estTokens=${chunk.estTokens}`,
         );
 
         const completion = await chatComplete(
@@ -117,6 +209,7 @@ export const asddStageDefinition: StageDefinition = {
               { role: 'user', content: userPrompt },
             ],
             temperature: 0.3,
+            maxTokens: MAX_PER_CALL_OUTPUT_TOKENS,
             folderId: ctx.folderId,
             ...(ctx.model ? { model: ctx.model } : {}),
           },
@@ -131,7 +224,9 @@ export const asddStageDefinition: StageDefinition = {
         await repo.llmRuns.insert({
           stageId: input.stageId,
           model: completion.model,
-          promptVersion: `${promptVersion}-chunk${i + 1}`,
+          promptVersion: isSingleCall
+            ? `${promptVersion}-single`
+            : `${promptVersion}-chunk${i + 1}`,
           inputTokens: completion.usage.inputTokens,
           outputTokens: completion.usage.outputTokens,
           latencyMs: completion.latencyMs,
@@ -146,10 +241,12 @@ export const asddStageDefinition: StageDefinition = {
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
       const completion = completions[i]!;
-      const chunkKeys = chunk.outputKeys;
+      const parseKeys = isSingleCall
+        ? [...chunk.outputKeys, AUTOMATION_SCOPE_KEY]
+        : chunk.outputKeys;
       const chunkJson = safeParseJson(completion.text, {
-        keys: chunkKeys,
-        fallbackFirstKey: chunkKeys[0] ?? 'unknown',
+        keys: parseKeys,
+        fallbackFirstKey: chunk.outputKeys[0] ?? parseKeys[0] ?? 'unknown',
       });
       for (const [k, v] of Object.entries(chunkJson)) {
         const trimmed = (v ?? '').trim();
@@ -159,6 +256,12 @@ export const asddStageDefinition: StageDefinition = {
         }
         merged[k] = v;
       }
+    }
+
+    if (isSingleCall) {
+      const inlineScope = (merged[AUTOMATION_SCOPE_KEY] ?? '').trim();
+      if (inlineScope) console.log(`[asdd] inline classified scope: ${inlineScope}`);
+      delete merged[AUTOMATION_SCOPE_KEY];
     }
 
     const sections: Record<string, string> = {};
@@ -237,21 +340,6 @@ function withAsddTechnicalRules(
   };
 }
 
-function chunkOutputKeys(allKeys: string[]): { outputKeys: string[]; label: string }[] {
-  if (allKeys.length === 1) return [{ outputKeys: allKeys, label: 'all blocks (1 block)' }];
-  const splitAt = Math.ceil(allKeys.length / 2);
-  return [
-    {
-      outputKeys: allKeys.slice(0, splitAt),
-      label: `first half (blocks 1-${splitAt})`,
-    },
-    {
-      outputKeys: allKeys.slice(splitAt),
-      label: `second half (blocks ${splitAt + 1}-${allKeys.length})`,
-    },
-  ];
-}
-
 async function loadAddLabels(): Promise<Map<string, string>> {
   try {
     const activeAdd = await loadActiveTemplate('add');
@@ -277,7 +365,6 @@ function labelsByOutputKey(definition: TemplateDefinition): Map<string, string> 
 function buildApprovedAddUserPrompt(
   addSections: Record<string, string>,
   labelByKey: Map<string, string>,
-  maxChars = MAX_ADD_CONTEXT_CHARS,
 ): string {
   const lines: string[] = ['Approved ADD content (your source of truth):', ''];
   for (const [key, rawBody] of Object.entries(addSections)) {
@@ -290,13 +377,10 @@ function buildApprovedAddUserPrompt(
     lines.push(body);
     lines.push('');
   }
-
-  let joined = lines.join('\n');
-  if (joined.length > maxChars) {
-    joined = joined.slice(0, maxChars) + '\n\n[...approved ADD truncated for length...]';
-  }
+  // No fixed truncation — the planner sizes calls against the model's
+  // per-call token budget upstream.
   return (
-    joined +
+    lines.join('\n') +
     '\n\nGenerate the ASDD JSON now. Respond with one JSON object keyed only by the block keys listed in the system prompt.'
   );
 }
@@ -341,7 +425,14 @@ function guardGeneratedDynamicTables(
     if (block.kind !== 'dynamic_table') continue;
     const current = content[block.outputKey];
     if (current === undefined) continue;
-    const guarded = guardDynamicTableMarkdown(current, block);
+    // Always run the structural sanitizer first so the rule-gated guard
+    // sees clean column counts and a valid separator row.
+    const sanitized = sanitizeMarkdownTableStructure(current);
+    if (sanitized !== current) {
+      content[block.outputKey] = sanitized;
+      changed++;
+    }
+    const guarded = guardDynamicTableMarkdown(content[block.outputKey] ?? '', block);
     if (guarded.reason && !guarded.changed) {
       console.warn(`[asdd] table guard skipped ${block.outputKey}: ${guarded.reason}`);
     }

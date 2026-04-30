@@ -42,3 +42,8 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+// Injected by vite.config.ts at build time. Useful for verifying which
+// bundle the deployed app is actually serving.
+declare const __BUILD_ID__: string;
+declare const __BUILD_TIME__: string;

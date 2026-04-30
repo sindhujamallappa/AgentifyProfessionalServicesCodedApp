@@ -5,6 +5,19 @@ import {
   type DynamicBlockHandle,
   type ImageRef,
 } from '../prompts/builder';
+import {
+  AUTOMATION_SCOPE_KEY,
+  classifyAutomationScope,
+  type AutomationScope,
+} from '../prompts/automationScope';
+import {
+  estimateBlockOutputTokens,
+  estimateTokens,
+  MAX_PER_CALL_OUTPUT_TOKENS,
+  MAX_PER_CALL_TOKENS,
+  planAddCalls,
+  type PlannerBlockHandle,
+} from '../uipath/tokenBudget';
 import type { LlmCompletionResult } from '../uipath/llmGateway';
 import { chatComplete } from '../uipath/llmGateway';
 import {
@@ -20,11 +33,17 @@ import { safeParseJson } from '../uipath/jsonParsing';
 import { uploadArtifact } from '../uipath/buckets';
 import { rawArtifactPath } from '../uipath/buckets';
 import { sanitizeMermaidMarkdown } from '../shared/mermaid';
-import { guardDynamicTableMarkdown } from '../templates/dynamicTableGuard';
+import {
+  guardDynamicTableMarkdown,
+  sanitizeMarkdownTableStructure,
+} from '../templates/dynamicTableGuard';
 import type { StageDefinition, StageInput, StageContext, StageProgressEvent } from './types';
 
-const MAX_SOURCE_CHARS = 60_000;
-const MAX_PROMPT_CHARS = MAX_SOURCE_CHARS;
+// Estimate of the system-prompt overhead (persona, project name, scope
+// block, task wrapper, global rules, mermaid rules, image rules) in tokens.
+// Conservative on purpose — over-estimating just nudges the planner toward
+// chunking slightly earlier. See src/uipath/tokenBudget.ts.
+const SYSTEM_OVERHEAD_TOKENS = 3_000;
 
 export const addStageDefinition: StageDefinition = {
   kind: 'add',
@@ -50,17 +69,14 @@ export const addStageDefinition: StageDefinition = {
     const promptVersion = definition.promptVersion;
 
     const project = await repo.projects.byId(input.projectId);
-    const userPrompt = buildUserPromptFromSource({
-      sourceExcerpt,
-      maxSourceChars: MAX_PROMPT_CHARS,
-    });
+    // No fixed truncation here — the planner sizes the call against the
+    // model's per-call token budget upstream.
+    const userPrompt = buildUserPromptFromSource({ sourceExcerpt });
 
-    // ── Chunked generation ─────────────────────────────────────────────
-    // The UiPath Gateway's upstream HttpClient.Timeout is ~290s, and Claude
-    // output caps around ~8k tokens before the gateway cuts the read. A
-    // single call for all dynamic blocks routinely truncates mid-JSON, which
-    // is why exports were missing content. Split the dynamic blocks into
-    // two halves, run each as its own call, then merge the resulting JSON.
+    // ── Plan the call(s) ───────────────────────────────────────────────
+    // Small BRDs → single call with inline scope classification.
+    // Large BRDs → pre-flight classifier + N parallel chunks. The planner
+    // bin-packs blocks into the fewest chunks that fit MAX_PER_CALL_TOKENS.
     const dynamicBlocks = enumerateDynamicBlocks(definition);
     const allKeys = dynamicBlocks.map((h) => h.block.outputKey);
     const keystrokeBlock = findKeystrokeBlock(dynamicBlocks);
@@ -70,34 +86,90 @@ export const addStageDefinition: StageDefinition = {
           'Mark at least one block as Dynamic before activating it.',
       );
     }
-    const chunks =
-      allKeys.length === 1
-        ? [{ outputKeys: allKeys, label: 'all blocks (1 block)' }]
-        : (() => {
-            const splitAt = Math.ceil(allKeys.length / 2);
-            return [
-              {
-                outputKeys: allKeys.slice(0, splitAt),
-                label: `first half (blocks 1-${splitAt})`,
-              },
-              {
-                outputKeys: allKeys.slice(splitAt),
-                label: `second half (blocks ${splitAt + 1}-${allKeys.length})`,
-              },
-            ];
-          })();
 
-    // Fire both chunk LLM calls in parallel — they're independent requests
-    // and the wall-clock cost is now max(latencies) instead of the sum.
-    // Each chunk's llmRuns row is inserted inline as soon as that chunk's
+    const sourceTokens = estimateTokens(sourceExcerpt);
+    const plannerBlocks: PlannerBlockHandle[] = dynamicBlocks.map((h) => ({
+      outputKey: h.block.outputKey,
+      estOutputTokens: estimateBlockOutputTokens(h.block),
+      isKeystroke: h.block.outputKey === keystrokeBlock?.block.outputKey,
+    }));
+    const plan = planAddCalls({
+      sourceTokens,
+      systemOverheadTokens: SYSTEM_OVERHEAD_TOKENS,
+      blocks: plannerBlocks,
+      perCallBudget: MAX_PER_CALL_TOKENS,
+    });
+    const chunks = plan.kind === 'single' ? [plan.chunk] : plan.chunks;
+    console.log(
+      `[add] plan: kind=${plan.kind}  sourceTokens=${sourceTokens}  blocks=${allKeys.length}  chunks=${chunks.length}`,
+    );
+
+    // ── Pre-flight archetype classifier (multi-chunk path only) ────────
+    // Single-call path classifies inline, so no extra LLM round-trip is
+    // needed. Multi-chunk path needs one shared archetype across chunks
+    // to keep the document internally consistent.
+    let automationScope: AutomationScope | undefined;
+    if (plan.kind === 'multi') {
+      try {
+        const cls = await classifyAutomationScope({
+          sourceExcerpt,
+          folderId: ctx.folderId,
+          ...(ctx.model ? { model: ctx.model } : {}),
+        });
+        await repo.llmRuns.insert({
+          stageId: input.stageId,
+          model: cls.model,
+          promptVersion: `${promptVersion}-classifier`,
+          inputTokens: cls.inputTokens,
+          outputTokens: cls.outputTokens,
+          latencyMs: cls.latencyMs,
+          status: cls.scope ? 'success' : 'error',
+        });
+        if (cls.scope) {
+          automationScope = cls.scope;
+          console.log(`[add] automation scope classified: ${cls.scope}`);
+        } else {
+          console.warn(
+            `[add] classifier returned unrecognized value (${cls.reason ?? 'unknown'}); proceeding without archetype framing`,
+          );
+        }
+      } catch (err) {
+        console.warn(
+          '[add] classifier failed; proceeding without archetype framing:',
+          err,
+        );
+        try {
+          await repo.llmRuns.insert({
+            stageId: input.stageId,
+            model: ctx.model ?? 'unknown',
+            promptVersion: `${promptVersion}-classifier`,
+            inputTokens: 0,
+            outputTokens: 0,
+            latencyMs: 0,
+            status: 'error',
+          });
+        } catch {
+          // telemetry must never block the stage
+        }
+      }
+    }
+
+    // Fire chunk LLM calls in parallel — they're independent requests and
+    // the wall-clock cost is max(latencies) instead of the sum. Each
+    // chunk's llmRuns row is inserted inline as soon as that chunk's
     // completion resolves, so persistence isn't gated on the slower chunk.
+    const isSingleCall = plan.kind === 'single';
     const completions: LlmCompletionResult[] = await Promise.all(
       chunks.map(async (chunk, i) => {
+        const includesKeystroke =
+          keystrokeBlock != null &&
+          chunk.outputKeys.includes(keystrokeBlock.block.outputKey);
+
         const systemPrompt = buildSystemPromptFromDefinition(definition, {
           ...(project?.name ? { projectName: project.name } : {}),
-          ...(images.length > 0 &&
-          keystrokeBlock &&
-          chunk.outputKeys.includes(keystrokeBlock.block.outputKey)
+          ...(isSingleCall ? { inlineAutomationScope: true } : {}),
+          ...(automationScope ? { automationScope } : {}),
+          ...(images.length > 0 && includesKeystroke && keystrokeBlock
             ? {
                 images,
                 imageTarget: {
@@ -106,12 +178,22 @@ export const addStageDefinition: StageDefinition = {
                 },
               }
             : {}),
-          blockSubset: { outputKeys: chunk.outputKeys },
-          chunkLabel: chunk.label,
+          // Single-call path generates every block, so no subset / chunk
+          // header is needed. Multi-chunk path scopes both.
+          ...(isSingleCall
+            ? {}
+            : { blockSubset: { outputKeys: chunk.outputKeys }, chunkLabel: chunk.label }),
         });
         console.log(
-          `[add] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}`,
+          `[add] chunk ${i + 1}/${chunks.length} (${chunk.label}): systemLen=${systemPrompt.length}  userLen=${userPrompt.length}  estTokens=${chunk.estTokens}`,
         );
+
+        // Use the full per-call output ceiling for every chunk. max_tokens
+        // is a CAP, not a target — the model stops generating once its
+        // JSON closes, so a generous cap doesn't slow short chunks. Giving
+        // every call the same headroom prevents under-sized chunks from
+        // truncating mid-block when the estimator under-counts.
+        const callMaxTokens = MAX_PER_CALL_OUTPUT_TOKENS;
 
         const completion = await chatComplete(
           {
@@ -120,6 +202,7 @@ export const addStageDefinition: StageDefinition = {
               { role: 'user', content: userPrompt },
             ],
             temperature: 0.3,
+            maxTokens: callMaxTokens,
             folderId: ctx.folderId,
             ...(ctx.model ? { model: ctx.model } : {}),
           },
@@ -134,7 +217,9 @@ export const addStageDefinition: StageDefinition = {
         await repo.llmRuns.insert({
           stageId: input.stageId,
           model: completion.model,
-          promptVersion: `${promptVersion}-chunk${i + 1}`,
+          promptVersion: isSingleCall
+            ? `${promptVersion}-single`
+            : `${promptVersion}-chunk${i + 1}`,
           inputTokens: completion.usage.inputTokens,
           outputTokens: completion.usage.outputTokens,
           latencyMs: completion.latencyMs,
@@ -154,10 +239,19 @@ export const addStageDefinition: StageDefinition = {
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
       const completion = completions[i]!;
-      const chunkKeys = chunk.outputKeys;
+      // On the single-call path the LLM also returns AUTOMATION_SCOPE_KEY
+      // as the first JSON key — include it in the parse keys so we can
+      // capture it for telemetry, then strip before stitching. Block keys
+      // come first so fallbackFirstKey lands on a real content key when
+      // safeParseJson's last-resort branch dumps raw text — losing the
+      // entire LLM output into the (deleted) automation_scope key would
+      // wipe the editor.
+      const parseKeys = isSingleCall
+        ? [...chunk.outputKeys, AUTOMATION_SCOPE_KEY]
+        : chunk.outputKeys;
       const chunkJson = safeParseJson(completion.text, {
-        keys: chunkKeys,
-        fallbackFirstKey: chunkKeys[0] ?? 'unknown',
+        keys: parseKeys,
+        fallbackFirstKey: chunk.outputKeys[0] ?? parseKeys[0] ?? 'unknown',
       });
       for (const [k, v] of Object.entries(chunkJson)) {
         const trimmed = (v ?? '').trim();
@@ -167,6 +261,14 @@ export const addStageDefinition: StageDefinition = {
         }
         merged[k] = v;
       }
+    }
+
+    // Capture inline-classified scope (single-call path) for logging, then
+    // strip it so it never appears as a rendered section.
+    if (isSingleCall) {
+      const inlineScope = (merged[AUTOMATION_SCOPE_KEY] ?? '').trim();
+      if (inlineScope) console.log(`[add] inline classified scope: ${inlineScope}`);
+      delete merged[AUTOMATION_SCOPE_KEY];
     }
 
     // Backfill any output keys neither chunk produced so the editor always
@@ -263,8 +365,11 @@ async function loadSourceExcerptAndImages(
       artifact.bucketPath,
     );
     const filename = artifact.bucketPath.split('/').pop() ?? 'source';
+    // No fixed cap: the planner sizes the call against the model's
+    // per-call token budget. Pass +Infinity so extractSource's
+    // truncation branch is a no-op while still satisfying its option type.
     const extracted = await extractSource(blob, filename, artifact.mimeType, {
-      maxChars: MAX_SOURCE_CHARS,
+      maxChars: Number.POSITIVE_INFINITY,
     });
     console.log(
       `[add] source: extractor=${extracted.extractor}  chars=${extracted.text.length}  truncated=${extracted.truncated}  images=${extracted.images?.length ?? 0}`,
@@ -451,7 +556,16 @@ function guardGeneratedDynamicTables(
     if (block.kind !== 'dynamic_table') continue;
     const current = content[block.outputKey];
     if (current === undefined) continue;
-    const guarded = guardDynamicTableMarkdown(current, block);
+    // Always run the structural sanitizer first so the rule-gated guard
+    // sees clean column counts and a valid separator row. Catches LLM
+    // mistakes like `| --- - |`, trailing empty `| |`, and row-count
+    // mismatches that would otherwise break renderer + downstream guard.
+    const sanitized = sanitizeMarkdownTableStructure(current);
+    if (sanitized !== current) {
+      content[block.outputKey] = sanitized;
+      changed++;
+    }
+    const guarded = guardDynamicTableMarkdown(content[block.outputKey] ?? '', block);
     if (guarded.reason && !guarded.changed) {
       console.warn(`[add] table guard skipped ${block.outputKey}: ${guarded.reason}`);
     }

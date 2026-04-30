@@ -54,8 +54,10 @@ export function safeParseJson(
   }
 
   // Best-effort recovery: pull every complete "key": "value" pair.
+  // Key charset includes digits so generated keys like `block_1`, `block_47`
+  // (default template) round-trip cleanly when strict parse fails.
   const extracted: Record<string, string> = {};
-  const pattern = /"([a-z_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"/gs;
+  const pattern = /"([a-z0-9_]+)"\s*:\s*"((?:[^"\\]|\\.)*)"/gs;
   let m: RegExpExecArray | null;
   while ((m = pattern.exec(s)) !== null) {
     const key = m[1]!;

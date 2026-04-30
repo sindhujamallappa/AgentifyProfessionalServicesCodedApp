@@ -7,6 +7,95 @@ interface DynamicTableGuardResult {
 }
 
 /**
+ * Structural normaliser for LLM-generated markdown tables. Always runs
+ * (regardless of guard rules) before the rule-gated `guardDynamicTableMarkdown`.
+ * Fixes the three failure modes we've observed in production:
+ *   1. Separator rows like `| --- - |` (extra dashes / spaces inside the cell).
+ *   2. Header rows ending in trailing empty `| |` (extra column nobody asked for).
+ *   3. Cell-count mismatch between header / separator / data rows.
+ *
+ * Strategy: detect each markdown table in the input by finding a separator
+ * row, decide the canonical column count by majority vote across all rows
+ * in that table, then rewrite every row to that width — separator becomes
+ * `| --- | --- | … |`, data rows are trimmed/padded.
+ */
+export function sanitizeMarkdownTableStructure(markdown: string): string {
+  if (!markdown || !markdown.includes('|')) return markdown;
+  const lines = markdown.split(/\r?\n/);
+  const out: string[] = [];
+  let runStart = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (isMaybeTableRow(line)) {
+      if (runStart === -1) runStart = i;
+    } else {
+      if (runStart !== -1) {
+        out.push(...rewriteTableRun(lines.slice(runStart, i)));
+        runStart = -1;
+      }
+      out.push(line);
+    }
+  }
+  if (runStart !== -1) {
+    out.push(...rewriteTableRun(lines.slice(runStart)));
+  }
+  return out.join('\n');
+}
+
+function isMaybeTableRow(line: string): boolean {
+  const t = line.trim();
+  return t.startsWith('|') && t.endsWith('|') && t.length >= 2;
+}
+
+function rewriteTableRun(rows: string[]): string[] {
+  const sepIdx = rows.findIndex(isSeparatorRowText);
+  if (sepIdx <= 0) return rows; // no header before separator → leave untouched
+  const cellCounts = rows.map((r) => splitTableCellsText(r).length);
+  const colCount = modeNumber(cellCounts) ?? cellCounts[sepIdx]!;
+  if (colCount <= 0) return rows;
+  return rows.map((row, idx) => {
+    if (idx === sepIdx) {
+      return '| ' + Array.from({ length: colCount }, () => '---').join(' | ') + ' |';
+    }
+    let cells = splitTableCellsText(row).map((c) => c.trim());
+    if (cells.length > colCount) cells = cells.slice(0, colCount);
+    while (cells.length < colCount) cells.push('');
+    return '| ' + cells.join(' | ') + ' |';
+  });
+}
+
+function isSeparatorRowText(line: string): boolean {
+  const t = line.trim();
+  if (!t.startsWith('|') || !t.endsWith('|')) return false;
+  // Inside the pipes the row may contain only -, :, |, and whitespace, and
+  // must include at least one dash. Tolerates `--- -`, `---:`, `:--:`.
+  return /^[|\s\-:]+$/.test(t) && t.includes('-');
+}
+
+function splitTableCellsText(row: string): string[] {
+  let s = row.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  // Split on pipes that aren't escaped as `\|`.
+  return s.split(/(?<!\\)\|/);
+}
+
+function modeNumber(arr: number[]): number | undefined {
+  if (arr.length === 0) return undefined;
+  const counts = new Map<number, number>();
+  for (const n of arr) counts.set(n, (counts.get(n) ?? 0) + 1);
+  let bestN: number | undefined;
+  let bestC = -1;
+  for (const [n, c] of counts) {
+    if (c > bestC) {
+      bestC = c;
+      bestN = n;
+    }
+  }
+  return bestN;
+}
+
+/**
  * Normalizes an LLM-generated markdown table against the table captured from
  * the uploaded template. This is intentionally rule-gated: generic dynamic
  * tables like Applications Used may add/drop rows, while template-owned tables
