@@ -49,6 +49,18 @@ export const addStageDefinition: StageDefinition = {
   kind: 'add',
   async *run(input: StageInput, ctx: StageContext): AsyncIterable<StageProgressEvent> {
     const repo = getEntityRepo();
+
+    // Defensive guard: video projects are handled by the Python
+    // video-add-agent (see agents/video-add-agent). firstStageKickoff in
+    // dataAdapter.ts skips the in-browser run for video, so reaching here
+    // with a video artifact means something regressed.
+    if (input.artifacts[0]?.kind === 'video') {
+      throw new Error(
+        'Video ADD generation runs in agents/video-add-agent (Python). ' +
+          "The browser stage was invoked but shouldn't have been — check firstStageKickoff in dataAdapter.ts.",
+      );
+    }
+
     yield { type: 'section_started', name: 'source', index: 0, total: 2 };
 
     const { text: sourceExcerpt, images } = await loadSourceExcerptAndImages(input, ctx);

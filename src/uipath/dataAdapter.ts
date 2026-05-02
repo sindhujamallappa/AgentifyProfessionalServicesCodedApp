@@ -590,6 +590,19 @@ async function firstStageKickoff(
       startedAt,
     });
     const stageId = first.Id;
+
+    // Video projects are handled by the Python video-add-agent
+    // (see agents/video-add-agent). Its poll daemon picks up rows where
+    // status='running' and the project's artifact is video/*, then writes
+    // the final ADD content. Do NOT run the in-browser stage for video.
+    const project = await repo.projects.byId(first.projectId);
+    if (project?.inputType === 'video') {
+      console.log(
+        `[firstStageKickoff] Skipping browser-side ${first.kind} for video project ${first.projectId}; daemon will process.`,
+      );
+      return { stageId, startedAt };
+    }
+
     void (async () => {
       try {
         const { runStage } = await import('../stages/engine');
