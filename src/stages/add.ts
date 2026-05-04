@@ -51,12 +51,14 @@ export const addStageDefinition: StageDefinition = {
     const repo = getEntityRepo();
 
     // Defensive guard: video projects are handled by the Python
-    // video-add-agent (see agents/video-add-agent). firstStageKickoff in
-    // dataAdapter.ts skips the in-browser run for video, so reaching here
-    // with a video artifact means something regressed.
+    // video-add-agent published to UiPath Orchestrator (source repo:
+    // https://github.com/sindhujamallappa/VideoDecryption). firstStageKickoff
+    // in dataAdapter.ts dispatches the published process for video; reaching
+    // here with a video artifact means something regressed.
     if (input.artifacts[0]?.kind === 'video') {
       throw new Error(
-        'Video ADD generation runs in agents/video-add-agent (Python). ' +
+        'Video ADD generation runs in the published video-add-agent process ' +
+          '(source: https://github.com/sindhujamallappa/VideoDecryption). ' +
           "The browser stage was invoked but shouldn't have been — check firstStageKickoff in dataAdapter.ts.",
       );
     }

@@ -591,10 +591,12 @@ async function firstStageKickoff(
     });
     const stageId = first.Id;
 
-    // Video projects are handled by the Python video-add-agent
-    // (see agents/video-add-agent). Phase 3 dispatches the published
-    // Orchestrator process directly; the poll daemon stays in the repo
-    // as a documented fallback (agents/video-add-agent/scripts/poll_daemon.md).
+    // Video projects are handled by the Python video-add-agent published
+    // to UiPath Orchestrator. Source repo:
+    //   https://github.com/sindhujamallappa/VideoDecryption
+    // Phase 3 dispatches the published process directly via Processes.start;
+    // the polling daemon in that source repo (scripts/poll_daemon.py) stays
+    // as a documented fallback for dev / Orchestrator-down scenarios.
     const project = await repo.projects.byId(first.projectId);
     if (project?.inputType === 'video') {
       try {

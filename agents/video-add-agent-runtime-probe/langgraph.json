@@ -1,5 +1,0 @@
-{
-  "graphs": {
-    "agent": "./probe/graph.py:graph"
-  }
-}

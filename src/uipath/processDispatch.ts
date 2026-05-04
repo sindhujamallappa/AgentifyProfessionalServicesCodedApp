@@ -2,22 +2,25 @@
  * Phase 3 dispatch — kick off the published `video-add-agent` UiPath
  * Orchestrator process for a video ADD stage.
  *
- * Replaces the polling daemon at agents/video-add-agent/scripts/poll_daemon.py
- * for production use. The daemon stays in the repo as a documented
- * fallback for dev / Orchestrator-down scenarios; see poll_daemon.md.
+ * Source repo for the agent: https://github.com/sindhujamallappa/VideoDecryption
+ * Publishing instructions: see PUBLISH.md in that repo.
+ *
+ * Replaces the polling daemon (scripts/poll_daemon.py in the source repo)
+ * for production use. The daemon stays in the source repo as a documented
+ * fallback for dev / Orchestrator-down scenarios.
  *
  * Contract: this function takes the same context the daemon's
  * `build_input_dict` builds today and hands it to the Orchestrator
  * process via SDK `Processes.start`. The agent itself updates the
  * AgentifyStage row on completion (awaiting_approval / rejected) and
  * writes content.json + content.md to the bucket — same downstream as
- * the daemon path. The senior's `subscribeJobEvents` polling loop picks
- * up the row transition with no UI changes needed.
+ * the daemon path. `subscribeJobEvents` polling picks up the row
+ * transition with no UI changes needed.
  *
- * The published process name + version must match what `senior` uses
- * when running `uipath publish` (see agents/video-add-agent/PUBLISH.md).
- * Override via VITE_VIDEO_AGENT_PROCESS_NAME env var if a different
- * name is published on a given tenant.
+ * The published process name + version must match what was used when
+ * running `uipath publish` from the source repo. Override via
+ * VITE_VIDEO_AGENT_PROCESS_NAME env var if a different name is
+ * published on a given tenant.
  */
 import { Processes } from '@uipath/uipath-typescript/processes';
 import { loadConfig } from '../config';
