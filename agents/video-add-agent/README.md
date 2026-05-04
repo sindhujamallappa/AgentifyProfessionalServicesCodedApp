@@ -2,7 +2,11 @@
 
 A Python LangGraph agent that processes **video walkthroughs** into Agent Design Documents (ADDs) and writes them back into the senior's Agentify Coded App. Lives inside this repo as a sibling to the TypeScript app.
 
-The TS app (this repo's `src/`) handles BRD/PDF/transcript inputs in-browser. **Video inputs are handled here** — the browser-side `add` stage skips them, and a Python daemon picks them up from the `AgentifyStage` entity and runs this agent against them.
+The TS app (this repo's `src/`) handles BRD/PDF/transcript inputs in-browser. **Video inputs are handled here.**
+
+**Production dispatch (Phase 3):** the senior's TS app dispatches the published `video-add-agent` Orchestrator process directly via `Processes.start` ([src/uipath/processDispatch.ts](../../src/uipath/processDispatch.ts)). See [PUBLISH.md](PUBLISH.md) for how the agent is published.
+
+**Fallback:** the polling daemon at [scripts/poll_daemon.py](scripts/poll_daemon.py) is kept in the repo as a dev / Orchestrator-down fallback. You shouldn't need to run it for normal operation.
 
 ## Why a separate Python project?
 
@@ -44,10 +48,11 @@ All LLM calls go through **UiPath AI Fabric LLM Gateway** (Claude Opus 4.7 by de
 When a user uploads a video via the upload form:
 
 1. The senior's TS app creates `AgentifyProject` (`inputType='video'`), `AgentifyArtifact` (`kind='video'`), and `AgentifyStage` (`kind='add'`, `status='running'`) rows in Data Fabric.
-2. `firstStageKickoff` ([src/uipath/dataAdapter.ts](../../src/uipath/dataAdapter.ts)) detects `inputType='video'` and **skips** the in-browser `runStage` call. The stage row is left at `status='running'`.
-3. The Python daemon ([scripts/poll_daemon.py](scripts/poll_daemon.py)) polls `AgentifyStage` every 10s. When it sees a `running` ADD row whose project's artifact has `mimeType` starting with `video/`, it loads the active ADD template (mirroring senior's `loadActiveTemplate('add')`) and calls `run_video_agent(input_dict)`.
-4. The agent processes (Whisper → filter → screenshots → LLM → validate), writes `content.json` + `content.md` to the bucket, uploads 16 screenshots to `/projects/{projectId}/raw/image-{N}/screenshot-{NN}.jpg`, and updates the row to `status='awaiting_approval'`.
-5. The senior's review screen polls the row, sees `awaiting_approval`, and renders content from the bucket.
+2. `firstStageKickoff` ([src/uipath/dataAdapter.ts](../../src/uipath/dataAdapter.ts)) detects `inputType='video'`, **skips** the in-browser `runStage`, and instead calls `dispatchVideoAgent` ([src/uipath/processDispatch.ts](../../src/uipath/processDispatch.ts)) which kicks off the published `video-add-agent` Orchestrator process via `Processes.start`. The stage row is left at `status='running'` for the Orchestrator job to pick up.
+3. The published agent (this codebase, deployed to UiPath via `uipath publish` — see [PUBLISH.md](PUBLISH.md)) processes the video: Whisper → filter → screenshots → LLM → validate. It writes `content.json` + `content.md` to the bucket, uploads ~16 screenshots to `/projects/{projectId}/raw/image-{N}/screenshot-{NN}.jpg`, and updates the row to `status='awaiting_approval'`.
+4. The senior's review screen's existing 4-second poll picks up the row transition and renders content from the bucket.
+
+**Fallback path:** when the daemon is run instead (Orchestrator unavailable or local development), it polls `AgentifyStage` every 10s for `running` rows with a video artifact and runs `run_video_agent(input_dict)` in-process. Identical downstream effect.
 
 ## Setup (first-time only)
 
@@ -61,7 +66,9 @@ cp .env.example .env
 
 `ffmpeg` must be on PATH. On Windows: `winget install Gyan.FFmpeg` or download from https://ffmpeg.org and add to PATH.
 
-## Running the daemon
+## Running the daemon (fallback path only)
+
+For normal production use the senior's TS app dispatches the published Orchestrator process — you should not need to run the daemon. Run it only when Orchestrator is unavailable or you're iterating on the agent locally without re-publishing each time.
 
 ```sh
 cd agents/video-add-agent
@@ -96,4 +103,4 @@ Leave the terminal open. The daemon stays alive until `Ctrl+C`. See [scripts/pol
 | LLM calls | UiPath AI Fabric Gateway | no — never to OpenAI/Anthropic directly |
 | Entity updates | UiPath Data Fabric | no |
 
-Future direction: deploy this agent inside UiPath's runtime (`langgraph.json` + `plugin_manifest.json` are already shaped for it). That eliminates the local-machine transit of audio/video. Out of scope for this PR.
+**Phase 3 (deployed path)**: this agent is published to UiPath's `uipath-langgraph` runtime via `uipath publish` (see [PUBLISH.md](PUBLISH.md)) and dispatched from the senior's TS app. Video and audio bytes stay in UiPath cloud — no laptop transit, no daemon process. The fallback daemon's local-machine transit only applies when the daemon is run.

@@ -1,6 +1,15 @@
 # `poll_daemon.py` — operations guide
 
-A long-running Python script that polls the Agentify Coded App tenant for new video ADD jobs and runs `video_add_agent` against them. The TS app's [`firstStageKickoff` in src/uipath/dataAdapter.ts](../../../src/uipath/dataAdapter.ts) skips the in-browser `add` stage for video projects and leaves them at `status='running'` — this daemon picks them up and writes the final ADD content.
+> **Status (Phase 3, post-publish):** production dispatches via the senior's TS app calling the published `video-add-agent@1.0.0` Orchestrator process (see [../PUBLISH.md](../PUBLISH.md)). **You do not need to run this daemon for normal operation.**
+>
+> Run the daemon only when:
+> - Phase 3 publish is broken / Orchestrator is unavailable
+> - You're developing or debugging changes to the agent locally before re-publishing
+> - The published process needs to be bypassed for any other reason
+>
+> **Don't run the daemon and the published process against the same tenant at the same time** — they'd race on the same `running` rows.
+
+A long-running Python script that polls the Agentify Coded App tenant for new video ADD jobs and runs `video_add_agent` against them. The TS app's [`firstStageKickoff` in src/uipath/dataAdapter.ts](../../../src/uipath/dataAdapter.ts) dispatches the published Orchestrator process by default; if you bypass that (or run the daemon as a fallback), it picks up rows where `status='running'` and writes the final ADD content.
 
 ## How it works
 

@@ -592,14 +592,44 @@ async function firstStageKickoff(
     const stageId = first.Id;
 
     // Video projects are handled by the Python video-add-agent
-    // (see agents/video-add-agent). Its poll daemon picks up rows where
-    // status='running' and the project's artifact is video/*, then writes
-    // the final ADD content. Do NOT run the in-browser stage for video.
+    // (see agents/video-add-agent). Phase 3 dispatches the published
+    // Orchestrator process directly; the poll daemon stays in the repo
+    // as a documented fallback (agents/video-add-agent/scripts/poll_daemon.md).
     const project = await repo.projects.byId(first.projectId);
     if (project?.inputType === 'video') {
-      console.log(
-        `[firstStageKickoff] Skipping browser-side ${first.kind} for video project ${first.projectId}; daemon will process.`,
-      );
+      try {
+        const { dispatchVideoAgent } = await import('./processDispatch');
+        const { jobKey, processName } = await dispatchVideoAgent({
+          projectId: first.projectId,
+          stageId,
+          startedAt,
+        });
+        console.log(
+          `[firstStageKickoff] Dispatched ${processName} for video project ${first.projectId}; jobKey=${jobKey}.`,
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(
+          `[firstStageKickoff] dispatchVideoAgent failed for project ${first.projectId}:`,
+          err,
+        );
+        // Surface the failure in the senior's UI: flip the stage to
+        // rejected so the spinner stops and the user can retry. Caller
+        // doesn't see this — they get a normal `{ stageId, startedAt }`
+        // back so the kickoff "succeeded" from their perspective.
+        try {
+          await repo.stages.update({
+            Id: stageId,
+            status: 'rejected',
+            errorDesc: `Dispatch failed: ${message}`.slice(0, 2000),
+          });
+        } catch (updateErr) {
+          console.error(
+            '[firstStageKickoff] failed to mark stage rejected after dispatch error:',
+            updateErr,
+          );
+        }
+      }
       return { stageId, startedAt };
     }
 
